@@ -8,6 +8,7 @@ from backend.app.services import store
 from backend.app.services.asr import MockASR
 from backend.app.services.llm import SummaryClient
 from backend.app.services.pipeline import WorkerPool
+from backend.app.services.recordings import cleanup_pending_deletions
 
 log = logging.getLogger("uvicorn.error")
 
@@ -24,6 +25,13 @@ async def lifespan(app: FastAPI):
         audio_dir = settings.audio_dir.resolve()
         app.state.pool = pool
         app.state.audio_dir = audio_dir
+        cleaned, cleanup_failed = await cleanup_pending_deletions(pool, audio_dir)
+        if cleaned or cleanup_failed:
+            log.info(
+                "event=deletions_recovered cleaned=%d failed=%d",
+                cleaned,
+                cleanup_failed,
+            )
         recovered = await store.recover_claims(pool)
         if recovered:
             log.info("event=claims_recovered count=%d", recovered)

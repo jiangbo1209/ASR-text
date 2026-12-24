@@ -20,6 +20,14 @@ def resolve_audio_path(directory: Path, storage_key: str) -> Path | None:
     return candidate
 
 
+def delete_audio(directory: Path, storage_key: str) -> None:
+    """仅在工作线程中调用。只删除音频根目录内的系统生成文件。"""
+    path = resolve_audio_path(directory, storage_key)
+    if path is None:
+        raise OSError("invalid storage key")
+    path.unlink(missing_ok=True)
+
+
 def save_audio(directory: Path, recording_id: UUID, filename: str, stream: BinaryIO):
     """仅在工作线程中调用。客户端文件名只用于展示，不参与目录拼接。"""
     name = filename.replace("\\", "/").split("/")[-1].strip()

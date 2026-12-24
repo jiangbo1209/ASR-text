@@ -174,6 +174,36 @@ async def latest_task_id(
     )
 
 
+async def mark_recording_deleting(
+    pool: asyncpg.Pool, recording_id: UUID
+) -> asyncpg.Record | None:
+    async with pool.acquire() as conn, conn.transaction():
+        return await conn.fetchrow(
+            """UPDATE recordings
+               SET deleting_at = COALESCE(deleting_at, now())
+               WHERE id = $1
+               RETURNING id, storage_key""",
+            recording_id,
+        )
+
+
+async def delete_recording(pool: asyncpg.Pool, recording_id: UUID) -> bool:
+    async with pool.acquire() as conn, conn.transaction():
+        status = await conn.execute(
+            "DELETE FROM recordings WHERE id = $1 AND deleting_at IS NOT NULL",
+            recording_id,
+        )
+    return status == "DELETE 1"
+
+
+async def list_deleting_recordings(pool: asyncpg.Pool) -> list[asyncpg.Record]:
+    return await pool.fetch(
+        """SELECT id, storage_key FROM recordings
+           WHERE deleting_at IS NOT NULL
+           ORDER BY deleting_at, id"""
+    )
+
+
 async def recover_claims(pool: asyncpg.Pool) -> int:
     """单实例启动时释放上一个进程遗留的领取标记，保留已持久化的阶段。"""
     async with pool.acquire() as conn, conn.transaction():

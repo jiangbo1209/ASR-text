@@ -1,7 +1,7 @@
 import json
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request, UploadFile
+from fastapi import APIRouter, Query, Request, Response, UploadFile
 
 from backend.app.errors import APIError
 from backend.app.models.schemas import (
@@ -13,7 +13,7 @@ from backend.app.models.schemas import (
     UploadResult,
 )
 from backend.app.services import store
-from backend.app.services.recordings import upload
+from backend.app.services.recordings import delete_recording, upload
 
 router = APIRouter(prefix="/recordings", tags=["录音"])
 
@@ -48,6 +48,15 @@ async def list_recordings(
         for row in rows
     ]
     return RecordingList(page=page, page_size=page_size, total=total, items=items)
+
+
+@router.delete("/{recording_id}", status_code=204)
+async def remove_recording(recording_id: UUID, request: Request) -> Response:
+    state = request.app.state
+    await delete_recording(
+        state.pool, state.audio_dir, recording_id, request.state.request_id
+    )
+    return Response(status_code=204)
 
 
 @router.get("/{recording_id}")

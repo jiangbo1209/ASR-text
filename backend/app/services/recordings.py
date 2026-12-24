@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import asyncpg
 from fastapi import UploadFile
@@ -12,6 +12,89 @@ from backend.app.models.schemas import UploadResult
 from backend.app.services import storage, store
 
 log = logging.getLogger("uvicorn.error")
+
+
+async def delete_recording(
+    pool: asyncpg.Pool, audio_dir: Path, recording_id: UUID, request_id: str
+) -> None:
+    log.info(
+        "event=delete_requested request_id=%s recording_id=%s",
+        request_id,
+        recording_id,
+    )
+    recording = await store.mark_recording_deleting(pool, recording_id)
+    if recording is None:
+        raise APIError(404, "RECORDING_NOT_FOUND", "未找到该录音。")
+    log.info(
+        "event=recording_marked_deleting request_id=%s recording_id=%s",
+        request_id,
+        recording_id,
+    )
+    try:
+        await run_in_threadpool(
+            storage.delete_audio, audio_dir, recording["storage_key"]
+        )
+    except OSError as exc:
+        log.error(
+            "event=file_delete_failed request_id=%s recording_id=%s errno=%s",
+            request_id,
+            recording_id,
+            exc.errno,
+        )
+        raise APIError(
+            500, "FILE_DELETE_FAILED", "录音文件清理失败，请稍后重试。"
+        ) from exc
+    log.info("event=audio_deleted recording_id=%s", recording_id)
+
+    deleted = await store.delete_recording(pool, recording_id)
+    if not deleted:
+        raise APIError(404, "RECORDING_NOT_FOUND", "未找到该录音。")
+    log.info(
+        "event=recording_deleted request_id=%s recording_id=%s",
+        request_id,
+        recording_id,
+    )
+
+
+async def cleanup_pending_deletions(
+    pool: asyncpg.Pool, audio_dir: Path
+) -> tuple[int, int]:
+    rows = await store.list_deleting_recordings(pool)
+    cleaned = failed = 0
+    for row in rows:
+        try:
+            await run_in_threadpool(
+                storage.delete_audio, audio_dir, row["storage_key"]
+            )
+        except OSError as exc:
+            failed += 1
+            log.error(
+                "event=cleanup_file_failed recording_id=%s errno=%s",
+                row["id"],
+                exc.errno,
+            )
+            continue
+        try:
+            deleted = await store.delete_recording(pool, row["id"])
+        except (asyncpg.PostgresConnectionError, ConnectionError, TimeoutError):
+            failed += 1
+            log.exception(
+                "event=cleanup_db_unavailable recording_id=%s", row["id"]
+            )
+            break
+        except Exception:
+            failed += 1
+            log.exception("event=cleanup_db_failed recording_id=%s", row["id"])
+            continue
+        if deleted:
+            cleaned += 1
+            log.info("event=recording_cleaned recording_id=%s", row["id"])
+        else:
+            failed += 1
+            log.warning(
+                "event=cleanup_record_missing recording_id=%s", row["id"]
+            )
+    return cleaned, failed
 
 
 async def upload(pool: asyncpg.Pool, directory: Path, file: UploadFile, request_id: str):
