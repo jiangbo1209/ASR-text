@@ -5,21 +5,21 @@
 <a id="cli"></a>
 ## 1. CLI 详细说明
 
-在仓库根目录运行 `./asr` 即可使用 CLI：启动脚本会自动优先使用 `.venv/bin/python` 并补充仓库根目录到 `PYTHONPATH`，不需要激活虚拟环境，可用 `ASR_PYTHON` 显式指定解释器。也可以激活虚拟环境后直接运行 `asr`，或通过 `.venv/bin/python -m backend.app.cli` 调用。CLI 封装 HTTP API，读取本地文件路径并以 `multipart/form-data` 上传给运行中的服务。
+激活虚拟环境（`source .venv/bin/activate`）后直接运行 `asr`；未激活时也可用 `.venv/bin/asr` 或 `.venv/bin/python -m backend.app.cli`。CLI 封装 HTTP API，读取本地文件路径并以 `multipart/form-data` 上传给运行中的服务。
 
 ```bash
 # 上传并等待完成，输出转写、摘要、要点和待办（进度输出到 stderr）
-./asr process ./meeting.wav
+asr process ./meeting.wav
 
 # 仅上传并返回 ID
-./asr upload ./meeting.wav
-./asr task <task_id> --watch
-./asr show <recording_id>
+asr upload ./meeting.wav
+asr task <task_id> --watch
+asr show <recording_id>
 
 # 指定服务地址与 JSON 输出，便于脚本集成
-ASR_BASE_URL=http://127.0.0.1:8000 ./asr process ./meeting.wav --json
-./asr list --page 1 --page-size 10 --json
-./asr retry <task_id> --wait
+ASR_BASE_URL=http://127.0.0.1:8000 asr process ./meeting.wav --json
+asr list --page 1 --page-size 10 --json
+asr retry <task_id> --wait
 ```
 
 | 子命令 | 作用 |
@@ -306,7 +306,7 @@ LIMIT 5;
 .venv/bin/python -m uvicorn backend.app.server:app --host 127.0.0.1 --port 8000
 ```
 
-- Docker Compose 启用：在 `.env` 设置 `INSTALL_ASR=1`、`ASR_BACKEND=faster_whisper`（可设 `ASR_MODEL`、`ASR_LANGUAGE=zh`）后执行 `docker compose up --build -d`。镜像会安装 `.[asr]`，模型缓存挂载在 `models` 卷的 `/models`；修改 `INSTALL_ASR` 后需要重新构建。
+- Docker Compose 启用：在 `.env` 设置 `INSTALL_ASR=1`、`ASR_BACKEND=faster_whisper`（可设 `ASR_MODEL`、`ASR_LANGUAGE=zh`）后执行 `docker compose up -d --build`。镜像会安装 `.[asr]`，模型缓存挂载在 `models` 卷的 `/models`；修改 `INSTALL_ASR` 后需要重新构建。
 
 ### 摘要：真实 LLM
 
@@ -324,16 +324,15 @@ LIMIT 5;
 
 根目录的 [Dockerfile](../Dockerfile) 基于 `python:3.12-slim`，以非 root 用户运行 API 并暴露 `8000` 端口；[compose.yaml](../compose.yaml) 启动 `db`（PostgreSQL 16）和 `api` 两个服务，项目名为 `asr-text`。
 
-- **配置**：Compose 自动读取根目录 `.env` 做变量替换，不把 `.env` 打进镜像（[.dockerignore](../.dockerignore) 已排除 `.env`、`.git`、`data` 等）。`POSTGRES_PASSWORD` 必填，为空时 `docker compose` 会直接报错退出；`LLM_*` 缺失时 API 仍可启动，任务会在摘要阶段以 `LLM_NOT_CONFIGURED` 失败。
+- **配置**：Compose 自动读取根目录 `.env` 做变量替换，不把 `.env` 打进镜像（[.dockerignore](../.dockerignore) 已排除 `.env`、`.git`、`data` 等）。`POSTGRES_PASSWORD` 留空时使用默认开发密码，公网部署建议在 `.env` 设置随机密码；`LLM_*` 缺失时 API 仍可启动，任务会在摘要阶段以 `LLM_NOT_CONFIGURED` 失败。没有 `.env` 也可直接启动。
 - **数据库连接**：API 容器内使用 `DB_HOST=db`、`DB_PORT=5432`，与 `.env` 中供本地启动使用的 `127.0.0.1:55432` 不冲突；数据库服务不向宿主机暴露端口。
 - **持久化**：`pgdata` 卷挂载到 PostgreSQL 数据目录，`audio` 卷挂载到 API 的 `/data/audio`，`models` 卷挂载到 `/models` 保存可选真实转写模型缓存。`docker compose down` 保留数据，重启或重建 API 容器后录音、任务、音频和模型仍在；`docker compose down -v` 会同时删除三个卷。
-- **可选真实转写**：`.env` 设置 `INSTALL_ASR=1` 与 `ASR_BACKEND=faster_whisper` 后执行 `docker compose up --build -d` 重新构建；默认 `INSTALL_ASR=0`、`ASR_BACKEND=mock` 不安装额外依赖。其余 `ASR_*` 配置会自动传入 API 容器。
+- **可选真实转写**：`.env` 设置 `INSTALL_ASR=1` 与 `ASR_BACKEND=faster_whisper` 后执行 `docker compose up -d --build` 重新构建；默认 `INSTALL_ASR=0`、`ASR_BACKEND=mock` 不安装额外依赖。其余 `ASR_*` 配置会自动传入 API 容器。
 - **启动顺序与健康检查**：`api` 等待 `db` 的 `pg_isready` 健康检查通过后启动；API 健康检查访问 `/openapi.json`。启动日志可看到自动建表、恢复领取、`asr_configured` 与 `workers_started`。
-- **端口**：默认仅绑定 `127.0.0.1:8000`，可用 `API_PORT=18000` 覆盖宿主机端口。
+- **端口与对外访问**：默认绑定 `0.0.0.0:8000`，其他机器可通过 `http://<服务器公网 IP>:8000/docs` 访问；云服务器需在安全组/防火墙放行 TCP `8000`。仅本机访问可设 `API_BIND=127.0.0.1`，端口冲突可用 `API_PORT=18000` 覆盖宿主机端口。按题目要求未实现鉴权，公网部署时注意限制访问来源。
 
 ```bash
-cp .env.example .env       # 填写 POSTGRES_PASSWORD，以及可选的 LLM_* / ASR_* 配置
-docker compose up --build -d
+docker compose up -d --build
 docker compose ps
 curl -fsS http://127.0.0.1:8000/openapi.json >/dev/null
 docker compose logs -f api
@@ -367,19 +366,20 @@ RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
 | [test_real_llm.py](../tests/test_real_llm.py) | 真实模型冒烟：语义包含周五发布、小林带期限、小周不虚构期限、暂不做前端不进入待办 |
 | [test_real_asr.py](../tests/test_real_asr.py) | 真实 faster-whisper 冒烟：`RUN_REAL_ASR=1` 且指定 `ASR_TEST_AUDIO` 时真实转写非空文本 |
 
-2026-12-24 在 Python 3.12、PostgreSQL 16 上验证：**107 个离线测试通过，2 个真实后端测试默认跳过**；显式运行 `RUN_REAL_LLM=1` 和 `RUN_REAL_ASR=1` 均通过。另用真实模型和真实开发库完成了 Day 2 端到端成功链路与重启续跑（记录见 [docs/day2-acceptance.md](./day2-acceptance.md)），Day 3 在隔离测试 schema 下覆盖列表分页、并发重试、处理中删除、迟到写回与删除补偿；真实服务联调记录见 [docs/day3-acceptance.md](./day3-acceptance.md)。CLI 已在运行中的真实服务上完成 `process`、`upload`、`list`、`show` 与 `delete` 联调。Day 4 已从远端全新克隆，通过 Docker Compose 在空数据卷上完成启动、真实模型成功链路、失败重试、重启持久化与删除验证，并核对仓库权限、提交历史和提交链接，记录见 [docs/day4-acceptance.md](./day4-acceptance.md)。真实 faster-whisper 转写与真实 LLM 摘要的端到端联调见 [docs/asr-acceptance.md](./asr-acceptance.md)。
+2026-12-24 在 Python 3.12、PostgreSQL 16 上验证：**106 个离线测试通过，2 个真实后端测试默认跳过**；显式运行 `RUN_REAL_LLM=1` 和 `RUN_REAL_ASR=1` 均通过。另用真实模型和真实开发库完成了 Day 2 端到端成功链路与重启续跑（记录见 [docs/day2-acceptance.md](./day2-acceptance.md)），Day 3 在隔离测试 schema 下覆盖列表分页、并发重试、处理中删除、迟到写回与删除补偿；真实服务联调记录见 [docs/day3-acceptance.md](./day3-acceptance.md)。CLI 已在运行中的真实服务上完成 `process`、`upload`、`list`、`show` 与 `delete` 联调。Day 4 已从远端全新克隆，通过 Docker Compose 在空数据卷上完成启动、真实模型成功链路、失败重试、重启持久化与删除验证，并核对仓库权限、提交历史和提交链接，记录见 [docs/day4-acceptance.md](./day4-acceptance.md)。真实 faster-whisper 转写与真实 LLM 摘要的端到端联调见 [docs/asr-acceptance.md](./asr-acceptance.md)。
 
 | 现象 | 排查方法 |
 |---|---|
 | 找不到 `python3.12` | 检查 `.venv/bin/python -V`；新环境可将创建虚拟环境的命令换成本机 Python 3.12 的实际路径 |
 | 数据库拒绝连接或密码错误 | 先看 `docker ps -a` 和 `docker port 容器名`，再核对库名、账号、密码及终端中是否有同名环境变量。保留旧数据卷时沿用初始化时的密码 |
 | API 正常但测试提示 schema 权限不足 | 建表和创建 schema 所需权限不同。改用可创建 schema 的专用开发库账号 |
-| 找不到 `asr` 命令 | 在仓库根目录直接运行 `./asr`（自动使用 `.venv/bin/python`）；或执行 `source .venv/bin/activate` 后使用 `asr`；入口缺失时可运行 `.venv/bin/python -m pip install -e .` 重新注册 |
+| 找不到 `asr` 命令 | 在仓库根目录执行 `source .venv/bin/activate` 后使用 `asr`；入口缺失时可运行 `.venv/bin/python -m pip install -e .` 重新注册，或直接使用 `.venv/bin/asr` |
+| 其他机器无法访问部署好的 API | 确认 `docker compose ps` 端口显示 `0.0.0.0:8000->8000/tcp`（未设置 `API_BIND=127.0.0.1`）；云服务器安全组和系统防火墙需放行 TCP `8000`；访问时使用服务器公网 IP 而非 `127.0.0.1` |
 | CLI 提示无法访问 ASR 服务或超时 | 确认 API 已启动；可用 `--base-url` 或环境变量 `ASR_BASE_URL` 指定其他地址。CLI 不读取 shell 代理配置，避免访问本机服务时被代理拦截 |
 | 服务已启动，访问本地地址却超时 | 若终端配置了代理，可用 `curl --noproxy 127.0.0.1 http://127.0.0.1:8000/openapi.json` 验证直连 |
 | 任务停在 `failed`，`error.code` 是 `LLM_NOT_CONFIGURED` | 填写 `.env` 中 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 后重启服务，再对失败任务调用 `POST /v1/tasks/{task_id}/retry`（或重新上传） |
 | 任务失败 `ASR_MOCK_FAILED` | 默认 Mock 后端约 20% 的随机失败，可重试接口或重新上传；日志中 `asr_finished` 后不会出现 `llm_request_started` |
-| 任务失败 `ASR_UNAVAILABLE` | 选择了 `ASR_BACKEND=faster_whisper` 但未安装可选依赖；本地执行 `.venv/bin/python -m pip install -e '.[asr]'`，Compose 在 `.env` 设置 `INSTALL_ASR=1` 后执行 `docker compose up --build -d` |
+| 任务失败 `ASR_UNAVAILABLE` | 选择了 `ASR_BACKEND=faster_whisper` 但未安装可选依赖；本地执行 `.venv/bin/python -m pip install -e '.[asr]'`，Compose 在 `.env` 设置 `INSTALL_ASR=1` 后执行 `docker compose up -d --build` |
 | 任务失败 `ASR_MODEL_LOAD_FAILED` | 检查 `ASR_MODEL` 名称或本地路径、`ASR_DOWNLOAD_ROOT` 权限和 Hugging Face 网络；首次下载需要可访问模型源，离线可改用本地模型目录 |
 | 任务失败 `ASR_TRANSCRIBE_FAILED` / `ASR_EMPTY_RESULT` | 确认音频可被 FFmpeg/PyAV 解码且包含清晰语音；可调整 `ASR_MODEL`、`ASR_LANGUAGE` 或 `ASR_DEVICE` 后重试 |
 | 重试返回 `409 TASK_NOT_FAILED` / `TASK_ALREADY_RETRIED` | 只有最新且无后继的失败任务能重试；若已有后继，从错误 `details.task_id` 查询新任务。`409 SOURCE_FILE_MISSING` 表示源音频文件已不在音频目录，需重新上传 |

@@ -1,14 +1,8 @@
 import json
-import os
-import subprocess
-import sys
-from pathlib import Path
 
 import httpx
 
 from backend.app import cli
-
-ROOT = Path(__file__).resolve().parents[1]
 
 UPLOAD_RESULT = {
     "recording_id": "11111111-1111-4111-8111-111111111111",
@@ -364,31 +358,3 @@ def test_cli_missing_file_network_error_and_base_url(tmp_path, capsys, monkeypat
     monkeypatch.setenv("ASR_BASE_URL", "https://example.test/")
     assert cli._resolve_base_url(None) == "https://example.test"
     assert cli._resolve_base_url("http://override.test") == "http://override.test"
-
-
-def test_repo_asr_launcher_runs_cli_and_preserves_working_directory(tmp_path):
-    env = {**os.environ, "ASR_PYTHON": sys.executable}
-    launcher = str(ROOT / "asr")
-
-    helped = subprocess.run(
-        [launcher, "--help"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert helped.returncode == 0, helped.stderr
-    assert "usage: asr" in helped.stdout
-    assert "process" in helped.stdout
-
-    missing = subprocess.run(
-        [launcher, "process", "missing.wav"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert missing.returncode == 1
-    assert "文件不存在：missing.wav" in missing.stderr

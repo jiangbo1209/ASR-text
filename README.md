@@ -9,6 +9,7 @@
 | 转写 | 默认 Mock，可选真实 ASR | 题目 PDF 明确“不要求接入真实 ASR”。默认 `ASR_BACKEND=mock` 按要求等待 5～15 秒、约 20% 概率失败并返回固定会议文本；设置 `ASR_BACKEND=faster_whisper` 后启用开源 `faster-whisper` 本地真实识别 |
 | 摘要 | 已实现真实 LLM | 调用 OpenAI 兼容 `/chat/completions` 并校验结构化 JSON，不是 Mock。未配置 `LLM_*` 时任务会在摘要阶段以 `LLM_NOT_CONFIGURED` 失败 |
 | 接口与 CLI | 已完成 | 上传、任务查询、失败重试、列表分页、详情、删除 6 个接口；`asr` CLI 支持本地文件上传、轮询和结果查看 |
+| 一键部署 | 已完成 | 推荐 `docker compose up -d --build` 一条命令启动 API 和 PostgreSQL，默认监听 `0.0.0.0:8000`，可供其他机器访问 |
 
 > 默认保留 Mock 转写是为了贴合题目要求并保证离线测试稳定；真实转写是可选增强。接口字段、错误码、表结构、恢复机制和排错见 [详细参考](./docs/reference.md)。
 
@@ -19,15 +20,21 @@
 
 开发环境：Python 3.12、PostgreSQL 16。以下命令均在仓库根目录执行。
 
-### Docker Compose（推荐）
+### 一条命令部署（Docker Compose，推荐）
+
+在服务器上克隆仓库后直接执行：
 
 ```bash
-cp .env.example .env
-# 至少填写 POSTGRES_PASSWORD；生成真实摘要还需填写 LLM_BASE_URL、LLM_MODEL、LLM_API_KEY
-docker compose up --build -d
+docker compose up -d --build
 ```
 
-启动后打开 Swagger UI：`http://127.0.0.1:8000/docs`。Compose 会启动 PostgreSQL 16 和 API，自动建表，并把数据库、音频和模型缓存分别保存到 `pgdata`、`audio`、`models` 卷。
+Compose 会自动构建并启动 API 与 PostgreSQL 16、自动建表，并把数据库、音频和模型缓存保存到 `pgdata`、`audio`、`models` 卷。端口默认监听 `0.0.0.0:8000`，其他机器可直接访问：
+
+- Swagger UI：`http://<服务器公网 IP>:8000/docs`
+- API 地址：`http://<服务器公网 IP>:8000`
+- 云服务器需在安全组/防火墙放行 TCP `8000`；仅本机访问可执行 `API_BIND=127.0.0.1 docker compose up -d --build`
+
+需要真实摘要时，先执行 `cp .env.example .env`，填写 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`（可按需设置 `ASR_*`、`POSTGRES_PASSWORD` 等），再执行 `docker compose up -d --build`。本地已有 `.env` 时可直接复用；不配置 LLM 也能启动，但任务会在摘要阶段以 `LLM_NOT_CONFIGURED` 失败。
 
 ```bash
 docker compose ps
@@ -36,7 +43,7 @@ docker compose down      # 停止并保留数据卷
 docker compose down -v   # 停止并删除数据卷
 ```
 
-若 `8000` 端口被占用，可用 `API_PORT=18000 docker compose up --build -d`。Compose 详情见 [详细参考 · Docker Compose](./docs/reference.md#docker)。
+若 `8000` 端口被占用，可用 `API_PORT=18000 docker compose up -d --build`。Compose 详情见 [详细参考 · Docker Compose](./docs/reference.md#docker)。
 
 ### 本地启动
 
@@ -66,7 +73,8 @@ docker run -d --name asr-text-pg -p 127.0.0.1:55432:5432 \
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `POSTGRES_PASSWORD` | 必填 | 数据库密码；Compose 启动前必须填写 |
+| `POSTGRES_PASSWORD` | Compose 默认开发密码 | 数据库密码；公网部署建议在 `.env` 自行设置随机密码 |
+| `API_BIND`、`API_PORT` | `0.0.0.0`、`8000` | Compose 对外监听地址与宿主机端口；仅本机访问可设 `API_BIND=127.0.0.1` |
 | `DB_HOST`、`DB_PORT`、`POSTGRES_DB`、`POSTGRES_USER` | `127.0.0.1`、`55432`、`asr_text`、`asr_app` | 本地 PostgreSQL 连接；Compose 内自动改为 `db:5432` |
 | `AUDIO_DIR` | `./data/audio` | 音频磁盘目录；Compose 内为 `/data/audio` |
 | `WORKER_CONCURRENCY` | `1` | 后台消费者协程数；单实例部署不要启动多个 API 进程共用同一数据库 |
@@ -86,7 +94,7 @@ docker run -d --name asr-text-pg -p 127.0.0.1:55432:5432 \
 .venv/bin/python -m pip install -e '.[asr]'
 
 # Docker Compose：在 .env 设置 INSTALL_ASR=1、ASR_BACKEND=faster_whisper 后重新构建
-docker compose up --build -d
+docker compose up -d --build
 ```
 
 首次真实转写会从 Hugging Face 下载模型并缓存；网络受限时可配置代理，或把 `ASR_MODEL` 指向已下载的本地模型目录。实现细节见 [详细参考 · 转写与摘要](./docs/reference.md#asr)。
@@ -96,19 +104,20 @@ docker compose up --build -d
 
 ### CLI
 
-在仓库根目录直接运行 `./asr`，无需激活虚拟环境或输入 `.venv/bin/asr`：
+本地使用 CLI 时先激活虚拟环境，之后直接运行 `asr`：
 
 ```bash
-./asr process ./meeting.wav        # 上传、等待完成并输出转写和摘要
-./asr upload ./meeting.wav         # 仅上传，返回 recording_id、task_id、status
-./asr task <task_id> --watch       # 查询任务，--watch 等到终态
-./asr show <recording_id>          # 查看录音详情与处理结果
-./asr list --page 1 --page-size 20 # 分页查看录音与最新任务
-./asr retry <task_id> --wait       # 重试失败任务
-./asr delete <recording_id>        # 删除录音、音频和关联任务
+source .venv/bin/activate
+asr process ./meeting.wav        # 上传、等待完成并输出转写和摘要
+asr upload ./meeting.wav         # 仅上传，返回 recording_id、task_id、status
+asr task <task_id> --watch       # 查询任务，--watch 等到终态
+asr show <recording_id>          # 查看录音详情与处理结果
+asr list --page 1 --page-size 20 # 分页查看录音与最新任务
+asr retry <task_id> --wait       # 重试失败任务
+asr delete <recording_id>        # 删除录音、音频和关联任务
 ```
 
-也可以执行 `source .venv/bin/activate` 激活虚拟环境，之后在任意目录直接使用 `asr ...`。所有子命令支持 `--base-url`（或 `ASR_BASE_URL`）、`--timeout` 和 `--json`；完整参数见 [详细参考 · CLI](./docs/reference.md#cli)。
+连接远程服务时加 `--base-url http://<服务器公网 IP>:8000`（或设置 `ASR_BASE_URL`）。所有子命令支持 `--base-url`、`--timeout` 和 `--json`；完整参数见 [详细参考 · CLI](./docs/reference.md#cli)。
 
 ### HTTP API
 
@@ -164,7 +173,16 @@ flowchart LR
 | 失败重试防重 | 事务先锁录音行再锁父任务行，检查状态与后继；`retry_of` 唯一约束兜底 | [tasks.py](./backend/app/services/tasks.py)、[store.py](./backend/app/services/store.py) |
 | 删除标记与补偿 | 先提交 `deleting_at`，再删除文件并级联删除任务；失败保留标记，下次删除或启动时继续清理 | [recordings.py](./backend/app/services/recordings.py)、[startup.py](./backend/app/startup.py) |
 
-数据表、约束和重启恢复规则见 [详细参考 · 表结构](./docs/reference.md#schema) 与 [详细参考 · 状态与恢复](./docs/reference.md#recovery)。
+### 表结构设计
+
+建表脚本见 [sql/001_init.sql](./sql/001_init.sql)，应用启动时自动执行。
+
+| 表 | 关键字段 | 约束与设计要点 |
+|---|---|---|
+| `recordings` | `id`、`original_name`、`storage_key`、`size_bytes`、`created_at`、`deleting_at` | 主键 UUID；`storage_key` 唯一；`original_name` 仅用于展示，物理文件名为 UUID；`deleting_at` 标记删除中并在查询中隐藏，启动时补偿清理；`ix_recordings_recent` 支持按创建时间倒序分页 |
+| `tasks` | `id`、`recording_id`、`attempt_no`、`retry_of`、`status`、`claim_id`、`transcript`、`summary_json`、`failed_stage`、`error_code`、`error_message`、`created_at`、`started_at`、`updated_at`、`finished_at` | 外键关联录音并级联删除；`(recording_id, attempt_no)` 唯一；`retry_of` 唯一防止重复重试；部分唯一索引 `uq_tasks_active` 保证每条录音最多一条活动任务；检查约束保证状态、领取标识、转写、摘要和失败字段一致；`ix_tasks_ready` 供消费者按入队顺序领取 |
+
+数据表完整字段、约束和重启恢复规则见 [详细参考 · 表结构](./docs/reference.md#schema) 与 [详细参考 · 状态与恢复](./docs/reference.md#recovery)。
 
 <a id="tests"></a>
 ## 5. 测试与验证
@@ -179,7 +197,7 @@ RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
   .venv/bin/python -m pytest -q -s tests/test_real_asr.py
 ```
 
-当前结果：**107 passed, 2 skipped**（真实 LLM 与真实 ASR 冒烟测试默认跳过），另已分别显式运行通过。离线测试需要数据库账号在开发库中创建 schema 的权限，每个用例使用独立临时 schema。
+当前结果：**106 passed, 2 skipped**（真实 LLM 与真实 ASR 冒烟测试默认跳过），另已分别显式运行通过。离线测试需要数据库账号在开发库中创建 schema 的权限，每个用例使用独立临时 schema。
 
 联调记录：[docs/day2-acceptance.md](./docs/day2-acceptance.md)、[docs/day3-acceptance.md](./docs/day3-acceptance.md)、[docs/day4-acceptance.md](./docs/day4-acceptance.md)、[docs/asr-acceptance.md](./docs/asr-acceptance.md)。测试覆盖明细和排错表见 [详细参考 · 测试与排错](./docs/reference.md#tests)。
 
@@ -190,6 +208,7 @@ RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
 - **真实转写为可选依赖**：需要安装 `.[asr]` 或 Compose `INSTALL_ASR=1`，首次加载模型需访问 Hugging Face 或提供本地模型目录；CPU 推理速度取决于模型大小与机器性能。
 - **文件校验边界**：只校验非空、大小和扩展名，不解析音频编码；重复上传相同内容会创建独立文件和任务。
 - **单实例假设**：启动恢复和删除补偿假设单实例执行，不要多副本共用同一数据库。
-- **清理与增强能力**：不会扫描未关联的孤立文件或旧临时文件；上传幂等、自动退避重试、LLM 流式输出和公网部署尚未实现。
+- **清理与增强能力**：不会扫描未关联的孤立文件或旧临时文件；上传幂等、自动退避重试、LLM 流式输出和鉴权尚未实现。
+- **公网部署**：已支持一条命令对外监听，但仓库不包含预置的公网实例地址；需在自有服务器执行启动命令并放行 `8000` 端口。按题目要求未实现鉴权，公网部署时请通过安全组或防火墙控制访问来源。
 
 提交历史见 [GitHub 提交记录](https://github.com/jiangbo1209/ASR-text/commits/main/)。
