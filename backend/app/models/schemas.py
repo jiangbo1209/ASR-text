@@ -27,3 +27,25 @@ class TaskInfo(BaseModel):
     error: TaskError | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class LatestTask(BaseModel):
+    task_id: UUID
+    attempt_no: int
+    status: TaskStatus
+
+
+class SummaryResult(BaseModel):
+    summary: str
+    key_points: list[str]
+    todos: list[str]
+
+
+class RecordingDetail(BaseModel):
+    recording_id: UUID
+    original_name: str
+    size_bytes: int
+    created_at: datetime
+    latest_task: LatestTask
+    transcript: str | None = None
+    result: SummaryResult | None = None

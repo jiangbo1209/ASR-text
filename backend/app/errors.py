@@ -55,6 +55,8 @@ def install_handlers(app: FastAPI) -> None:
             return await error(request, APIError(400, "FILE_REQUIRED", "请上传 file 文件。"))
         if ("path", "task_id") in locations:
             return await error(request, APIError(400, "INVALID_ID", "任务 ID 必须为 UUID。"))
+        if ("path", "recording_id") in locations:
+            return await error(request, APIError(400, "INVALID_ID", "录音 ID 必须为 UUID。"))
         return await error(request, APIError(400, "INVALID_REQUEST", "请求参数有误。"))
 
     @app.exception_handler(HTTPException)

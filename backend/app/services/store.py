@@ -59,6 +59,24 @@ async def get_task(pool: asyncpg.Pool, task_id: UUID) -> asyncpg.Record | None:
     )
 
 
+async def get_recording_detail(pool: asyncpg.Pool, recording_id: UUID) -> asyncpg.Record | None:
+    return await pool.fetchrow(
+        """SELECT r.id AS recording_id, r.original_name, r.size_bytes, r.created_at,
+                  latest.task_id, latest.attempt_no, latest.status,
+                  latest.transcript, latest.summary_json
+           FROM recordings r
+           JOIN LATERAL (
+               SELECT t.id AS task_id, t.attempt_no, t.status, t.transcript, t.summary_json
+               FROM tasks t
+               WHERE t.recording_id = r.id
+               ORDER BY t.attempt_no DESC, t.id DESC
+               LIMIT 1
+           ) latest ON true
+           WHERE r.id = $1 AND r.deleting_at IS NULL""",
+        recording_id,
+    )
+
+
 async def recover_claims(pool: asyncpg.Pool) -> int:
     """单实例启动时释放上一个进程遗留的领取标记，保留已持久化的阶段。"""
     async with pool.acquire() as conn, conn.transaction():
