@@ -18,7 +18,10 @@ services:
       start_period: 5s
 
   api:
-    build: .
+    build:
+      context: .
+      args:
+        INSTALL_ASR: "${INSTALL_ASR:-0}"
     restart: unless-stopped
     depends_on:
       db:
@@ -31,6 +34,12 @@ services:
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD}"
       AUDIO_DIR: /data/audio
       WORKER_CONCURRENCY: "${WORKER_CONCURRENCY:-1}"
+      ASR_BACKEND: "${ASR_BACKEND:-mock}"
+      ASR_MODEL: "${ASR_MODEL:-small}"
+      ASR_DEVICE: "${ASR_DEVICE:-cpu}"
+      ASR_COMPUTE_TYPE: "${ASR_COMPUTE_TYPE:-int8}"
+      ASR_LANGUAGE: "${ASR_LANGUAGE:-}"
+      ASR_DOWNLOAD_ROOT: "${ASR_DOWNLOAD_ROOT:-/models}"
       LLM_BASE_URL: "${LLM_BASE_URL:-}"
       LLM_MODEL: "${LLM_MODEL:-}"
       LLM_API_KEY: "${LLM_API_KEY:-}"
@@ -39,6 +48,7 @@ services:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     volumes:
       - audio:/data/audio
+      - models:/models
     healthcheck:
       test:
         [
@@ -55,3 +65,4 @@ services:
 volumes:
   pgdata:
   audio:
+  models:

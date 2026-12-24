@@ -7,7 +7,7 @@ from typing import Any, Self
 import asyncpg
 
 from backend.app.services import storage, store
-from backend.app.services.asr import ASRError, MockASR
+from backend.app.services.asr import ASRBackend, ASRError, MockASR
 from backend.app.services.llm import LLMError
 
 log = logging.getLogger("uvicorn.error")
@@ -37,7 +37,7 @@ class WorkerPool:
         *,
         pool: asyncpg.Pool,
         audio_dir: Path,
-        asr: MockASR | Any | None = None,
+        asr: ASRBackend | None = None,
         llm: Any | None = None,
         concurrency: int = 1,
         poll_seconds: float = 0.5,

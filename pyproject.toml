@@ -21,6 +21,8 @@ asr = "backend.app.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "pytest-asyncio>=0.25,<2", "ruff>=0.9,<1"]
+# av>=16 移除了 metadata_errors 参数，与 faster-whisper 1.2.x 不兼容，先限制 <16。
+asr = ["faster-whisper>=1.2,<2", "av>=11,<16"]
 
 [tool.setuptools.packages.find]
 include = ["backend*"]

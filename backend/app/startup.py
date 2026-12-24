@@ -5,7 +5,7 @@ from fastapi import FastAPI
 
 from backend.app.config import Settings
 from backend.app.services import store
-from backend.app.services.asr import MockASR
+from backend.app.services.asr import create_asr
 from backend.app.services.llm import SummaryClient
 from backend.app.services.pipeline import WorkerPool
 from backend.app.services.recordings import cleanup_pending_deletions
@@ -46,7 +46,18 @@ async def lifespan(app: FastAPI):
                 settings.llm_model.strip(),
                 settings.llm_timeout_seconds,
             )
-        asr = MockASR()
+        asr = create_asr(settings)
+        if settings.asr_backend == "mock":
+            log.info("event=asr_configured backend=mock failure_rate=0.20")
+        else:
+            log.info(
+                "event=asr_configured backend=%s model=%s device=%s compute_type=%s language=%s",
+                settings.asr_backend,
+                settings.asr_model,
+                settings.asr_device,
+                settings.asr_compute_type,
+                settings.asr_language or "auto",
+            )
         llm = SummaryClient.from_settings(settings)
         workers = WorkerPool(
             pool=pool,

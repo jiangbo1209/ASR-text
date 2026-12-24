@@ -6,14 +6,20 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+ARG INSTALL_ASR=0
+
 COPY pyproject.toml README.md ./
 COPY backend ./backend
 COPY sql ./sql
 
-RUN pip install --no-cache-dir -e . \
+RUN if [ "$INSTALL_ASR" = "1" ]; then \
+      pip install --no-cache-dir -e '.[asr]'; \
+    else \
+      pip install --no-cache-dir -e .; \
+    fi \
     && useradd --create-home --uid 10001 appuser \
-    && mkdir -p /data/audio \
-    && chown -R appuser:appuser /app /data
+    && mkdir -p /data/audio /models \
+    && chown -R appuser:appuser /app /data /models
 
 USER appuser
 
