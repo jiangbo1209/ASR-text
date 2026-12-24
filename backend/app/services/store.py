@@ -108,6 +108,72 @@ async def list_recordings(
     return total, rows
 
 
+async def insert_retry_task(
+    conn: asyncpg.Connection,
+    task_id: UUID,
+    recording_id: UUID,
+    parent_task_id: UUID,
+    attempt_no: int,
+) -> None:
+    await conn.execute(
+        """INSERT INTO tasks (id, recording_id, attempt_no, retry_of)
+           VALUES ($1, $2, $3, $4)""",
+        task_id,
+        recording_id,
+        attempt_no,
+        parent_task_id,
+    )
+
+
+async def find_task_recording(
+    conn: asyncpg.Connection, task_id: UUID
+) -> UUID | None:
+    return await conn.fetchval(
+        "SELECT recording_id FROM tasks WHERE id = $1", task_id
+    )
+
+
+async def lock_recording(
+    conn: asyncpg.Connection, recording_id: UUID
+) -> asyncpg.Record | None:
+    return await conn.fetchrow(
+        """SELECT id, storage_key FROM recordings
+           WHERE id = $1 AND deleting_at IS NULL
+           FOR UPDATE""",
+        recording_id,
+    )
+
+
+async def lock_task(
+    conn: asyncpg.Connection, task_id: UUID, recording_id: UUID
+) -> asyncpg.Record | None:
+    return await conn.fetchrow(
+        """SELECT id, status, attempt_no FROM tasks
+           WHERE id = $1 AND recording_id = $2
+           FOR UPDATE""",
+        task_id,
+        recording_id,
+    )
+
+
+async def find_retry_successor(
+    db: asyncpg.Pool | asyncpg.Connection, parent_task_id: UUID
+) -> UUID | None:
+    return await db.fetchval(
+        "SELECT id FROM tasks WHERE retry_of = $1", parent_task_id
+    )
+
+
+async def latest_task_id(
+    conn: asyncpg.Connection, recording_id: UUID
+) -> UUID | None:
+    return await conn.fetchval(
+        """SELECT id FROM tasks WHERE recording_id = $1
+           ORDER BY attempt_no DESC, id DESC LIMIT 1""",
+        recording_id,
+    )
+
+
 async def recover_claims(pool: asyncpg.Pool) -> int:
     """单实例启动时释放上一个进程遗留的领取标记，保留已持久化的阶段。"""
     async with pool.acquire() as conn, conn.transaction():

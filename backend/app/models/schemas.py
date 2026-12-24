@@ -64,3 +64,10 @@ class RecordingList(BaseModel):
     page_size: int
     total: int
     items: list[RecordingListItem]
+
+
+class RetryResult(BaseModel):
+    recording_id: UUID
+    task_id: UUID
+    retry_of: UUID
+    status: Literal["pending"] = "pending"

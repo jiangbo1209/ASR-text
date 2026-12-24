@@ -11,11 +11,14 @@ log = logging.getLogger("uvicorn.error")
 
 
 class APIError(Exception):
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(
+        self, status: int, code: str, message: str, details: dict | None = None
+    ):
         super().__init__(message)
         self.status = status
         self.code = code
         self.message = message
+        self.details = details
 
 
 def install_handlers(app: FastAPI) -> None:
@@ -42,7 +45,7 @@ def install_handlers(app: FastAPI) -> None:
                     "code": exc.code,
                     "message": exc.message,
                     "request_id": rid,
-                    "details": {},
+                    "details": exc.details or {},
                 }
             },
             headers={"X-Request-ID": rid},
