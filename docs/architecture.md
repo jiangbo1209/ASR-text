@@ -1,0 +1,100 @@
+# 架构与技术取舍
+
+[返回首页](../README.md) · [部署与配置](./setup.md) · [接口参考](./reference.md#api) · [数据库约束](./reference.md#schema) · [已知限制](#limits)
+
+## 请求与后台处理
+
+上传请求只等待音频落盘和数据库事务提交。完成这两步后，API 返回 HTTP 202，客户端可以断开连接。后台协程从任务表领取任务，先转写，再将转写文本发送给摘要服务。客户端重新连接后，可以按任务 ID 查询进度。
+
+```mermaid
+flowchart LR
+    C["客户端 / CLI"] -->|上传、列表、详情、重试、删除| API["FastAPI 路由"]
+    API --> S["录音与任务服务 · 上传/重试/删除"]
+    S --> F["工作线程 · 校验分块写入 / 清理文件"]
+    F -->|同目录重命名或删除| D[("本地音频目录")]
+    S -->|事务创建、锁定、标记和删除| DB[("PostgreSQL")]
+    API -->|分页、详情、任务查询| DB
+    DB -->|FOR UPDATE SKIP LOCKED 领取| W["后台 asyncio 消费者"]
+    W -->|确认文件存在| D
+    W --> A["ASR：默认 Mock 5～15 秒 / 20% 失败<br/>可选 faster-whisper 本地真实转写"]
+    A -->|transcript 与 summarizing 一起提交| DB
+    W -->|仅发送转写文本| L["真实 LLM HTTP API"]
+    L --> V["解析 JSON 与校验三字段"]
+    V -->|完整摘要与 done 一起提交| DB
+    W -->|转写或摘要异常| DB
+```
+
+## 为什么选择 PostgreSQL 和 asyncio
+
+音频和任务需要跨重启保留。将任务直接存入 PostgreSQL，可以在一次事务中写入录音和首个任务，避免数据库提交成功后还要向另一套队列投递消息。固定数量的 asyncio 协程负责等待模型调用，空闲时轮询任务表。这种方式便于单机部署，代价是存在轮询延迟，且启动恢复要求只有一个 API 进程。
+
+| 设计决策 | 原因与边界 | 实现位置 |
+|---|---|---|
+| 路由与业务逻辑分开 | 路由负责输入和响应，服务协调磁盘与事务；错误处理集中维护 | [server.py](../backend/app/server.py)、[routers](../backend/app/routers)、[errors.py](../backend/app/errors.py) |
+| 本地磁盘保存音频 | 不依赖对象存储；客户端文件名只用于展示，物理文件名由 UUID 生成 | [storage.py](../backend/app/services/storage.py) |
+| 工作线程写文件 | 同步磁盘操作放入线程池，分块读写避免阻塞事件循环 | [recordings.py](../backend/app/services/recordings.py) |
+| PostgreSQL 与 asyncpg | 文件落盘后才获取连接、开启短事务；等待 ASR 或模型响应期间不占事务 | [startup.py](../backend/app/startup.py)、[store.py](../backend/app/services/store.py) |
+| 单进程 asyncio 消费者 | 用 `FOR UPDATE OF t SKIP LOCKED` 排他领取，数据库是唯一任务来源；仅适用于单实例部署 | [pipeline.py](../backend/app/services/pipeline.py) |
+| 可切换 ASR 后端 | Mock 精确模拟 5～15 秒等待与 20% 失败；faster-whisper 在工作线程懒加载模型并缓存，异常映射为 `ASR_*` 错误码 | [asr.py](../backend/app/services/asr.py)、[config.py](../backend/app/config.py) |
+| 真实摘要适配器 | 单个 HTTPX 客户端；总超时覆盖全过程；区分超时、连接、鉴权、限流、上游和格式异常 | [llm.py](../backend/app/services/llm.py)、[prompts.py](../backend/app/templates/prompts.py) |
+| 条件写回与领取标识 | 每次领取生成新 `claim_id`；写回校验任务、领取标识、期望状态和录音未在删除中 | [pipeline.py](../backend/app/services/pipeline.py)、[store.py](../backend/app/services/store.py) |
+| 分页与最新任务 | 只读事务内统计总数并分页；`LATERAL` 取每条录音最新任务，按时间与 ID 稳定排序 | [store.py](../backend/app/services/store.py)、[recordings.py](../backend/app/routers/recordings.py) |
+| 失败重试防重 | 事务先锁录音行再锁父任务行，检查状态与后继；`retry_of` 唯一约束兜底 | [tasks.py](../backend/app/services/tasks.py)、[store.py](../backend/app/services/store.py) |
+| 删除标记与补偿 | 先提交 `deleting_at`，再删除文件并级联删除任务；失败保留标记，下次删除或启动时继续清理 | [recordings.py](../backend/app/services/recordings.py)、[startup.py](../backend/app/startup.py) |
+
+<a id="data"></a>
+## 录音、任务与重试
+
+```mermaid
+erDiagram
+    RECORDINGS ||--|{ TASKS : contains
+    TASKS o|--o| TASKS : retries
+    RECORDINGS {
+        uuid id PK
+        text original_name
+        text storage_key UK
+        bigint size_bytes
+        timestamptz created_at
+        timestamptz deleting_at
+    }
+    TASKS {
+        uuid id PK
+        uuid recording_id FK
+        int attempt_no
+        uuid retry_of FK
+        text status
+        uuid claim_id
+        text transcript
+        jsonb summary_json
+    }
+```
+
+一份录音只有一个文件，可以有多次处理记录。第一次上传得到录音 R 和任务 T1。若 T1 失败，重试时创建 T2，沿用 R 的文件并记录 `retry_of = T1`。录音列表仍只显示一行，最新状态取 T2。再次请求重试 T1 会得到 HTTP 409，响应的 `error.details.task_id` 指向 T2。
+
+图中列出主要字段。[完整表结构](./reference.md#schema) 包含失败原因、时间戳和索引说明。应用启动时自动执行 [初始化 SQL](../sql/001_init.sql)，后续表结构变更需另写迁移。
+
+<a id="recovery"></a>
+## 服务重启后会怎样
+
+启动时先补做中断的删除，再释放上个进程留下的任务领取标记。任务 ID 保持不变，恢复位置取决于数据库中最后一次成功提交的状态。
+
+| 重启前的状态 | 恢复行为 |
+|---|---|
+| `pending` | 留在队列中，等待消费者领取 |
+| `transcribing` | 重新转写同一份文件 |
+| `summarizing` | 复用已保存的转写文本，再次请求摘要。若上一次已发出请求，可能重复计费 |
+| `done`、`failed` | 保留结果或错误信息，不自动重跑 |
+| 录音正在删除 | 继续清理文件与关联数据，删除标记生效期间不再领取该录音的任务 |
+
+磁盘操作与 PostgreSQL 无法共享一个事务。明确回滚时，上传服务尝试删除本次文件。如果提交时断线，会先回查数据库。无法确认是否已提交时保留文件，避免误删。详见[故障处理与日志](./reference.md#recovery)。
+
+<a id="limits"></a>
+## 已知限制与未完成项
+
+- **默认转写为 Mock**：不解析真实音频内容，只模拟耗时、失败概率并返回固定会议文本，因此无转写语义准确率要求。
+- **真实转写为可选依赖**：需要安装 `.[asr]` 或 Compose `INSTALL_ASR=1`，首次加载模型需访问 Hugging Face 或提供本地模型目录；CPU 推理速度取决于模型大小与机器性能。
+- **文件校验边界**：只校验非空、大小和扩展名，不解析音频编码；重复上传相同内容会创建独立文件和任务。
+- **单实例假设**：启动恢复和删除补偿假设单实例执行，不要多副本共用同一数据库。
+- **清理与增强能力**：不会扫描未关联的孤立文件或旧临时文件；上传幂等、自动退避重试、LLM 流式输出和鉴权尚未实现。
+- **公网部署**：已支持一条命令对外监听，但仓库不包含预置的公网实例地址；需在自有服务器执行启动命令并放行 `8000` 端口。按题目要求未实现鉴权，公网部署时请通过安全组或防火墙控制访问来源。
+- **后台任务写入失败**：如果写入失败状态连续三次报错，当前消费协程会退出。默认只有一个消费者，此时后续任务可能一直排队。检查日志中的 `task_failed_write_error` 和 `worker_stopped`，待数据库恢复后重启 API。

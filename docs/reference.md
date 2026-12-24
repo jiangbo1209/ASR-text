@@ -1,6 +1,8 @@
 # ASR-text 详细参考
 
-本文档记录接口字段、错误码、CLI 参数、表结构与一致性、任务恢复、测试覆盖和排错说明。启动步骤与架构概览见 [README](../README.md)。
+[返回首页](../README.md) · [部署与配置](./setup.md) · [架构与取舍](./architecture.md)
+
+[命令行](#cli) · [接口调试](#debug) · [接口与错误码](#api) · [表结构](#schema) · [重启恢复](#recovery) · [转写与摘要](#asr) · [容器部署](#docker) · [测试与排错](#tests)
 
 <a id="cli"></a>
 ## 1. CLI 详细说明
@@ -39,6 +41,31 @@ asr retry <task_id> --wait
 
 <a id="api"></a>
 ## 2. 接口约定
+
+<a id="debug"></a>
+### 调试文件
+
+打开仓库根目录的 [requests.http](../requests.http)。文件包含 **22 条请求**，覆盖 6 个业务接口。安装 VS Code 扩展 REST Client（`humao.rest-client`），启动服务后按需修改文件顶部的 `@baseUrl`，在每条请求上方点击 **Send Request**。
+
+| 请求编号 | 操作 | 核对结果 |
+|---|---|---|
+| 1～4 | 上传、轮询任务、查列表和详情 | 上传返回 202。后续请求自动读取上传响应中的两个 ID。重复执行第 2 条直到终态，成功后第 4 条应包含原文和摘要 |
+| 5～7 | 原任务失败时重试 | 第 5 条返回 202 后，用第 6 条查新任务。第 7 条重复请求原任务，预期 409。原任务已成功时可跳过本组 |
+| 8～12 | 可选清理与复查 | **第 8 条会删除最近一次成功上传所引用的文件、录音和全部任务。** 确认后再执行。删除后查询应返回 404，第 11 条仅在重试成功创建新任务后使用 |
+| 13～22 | 独立的异常请求 | 检查非法扩展名、缺文件、分页越界参数、资源不存在和 UUID 格式错误 |
+
+默认 Mock 转写可直接使用内置测试字节。真实转写时，将第 1 条请求里的 `upload-test-payload` 整行替换为 `< ./meeting.wav`，把音频放在调试文件旁。若服务未配置真实 LLM，转写成功后会得到 `LLM_NOT_CONFIGURED`，可用来验证失败重试。请逐条执行，避免轮询结束前误触清理操作。
+
+### 接口索引
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/v1/recordings` | 上传录音（`multipart/form-data`，字段 `file`），返回 202 和录音、任务 ID |
+| `GET` | `/v1/tasks/{task_id}` | 查询任务状态和失败原因 |
+| `POST` | `/v1/tasks/{task_id}/retry` | 重试最新且无后继的失败任务，创建新任务并保留历史 |
+| `GET` | `/v1/recordings?page=1&page_size=20` | 录音列表，按创建时间倒序并附带最新任务 |
+| `GET` | `/v1/recordings/{recording_id}` | 录音详情；最新任务成功时返回 `transcript` 和 `result` |
+| `DELETE` | `/v1/recordings/{recording_id}` | 删除录音、磁盘音频和全部关联任务，返回 204 |
 
 ### `POST /v1/recordings`　上传一份录音
 

@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 282" width="1080" height="282" role="img" aria-labelledby="title desc">
+  <title id="title">从会议录音到结构化纪要</title>
+  <desc id="desc">上传例会录音，转写得到周五发布录音接口的决定，以及小林补测试、小周更新部署说明两项待办。</desc>
+  <defs>
+    <linearGradient id="panel" x2="1" y2=".3">
+      <stop stop-color="#0C2035"/><stop offset="1" stop-color="#192946"/>
+    </linearGradient>
+    <linearGradient id="wave">
+      <stop stop-color="#65E9C5"/><stop offset="1" stop-color="#7FC6FF"/>
+    </linearGradient>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#acd6fa" opacity=".13"/>
+    </pattern>
+    <g id="arrow" stroke="#91AECC" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" fill="none">
+      <path d="M0 0h33m-8-8 8 8-8 8"/>
+    </g>
+    <g id="check" fill="none" stroke="#09765E" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+      <rect width="17" height="17" rx="5" fill="#DAF7EE"/><path d="m4.5 8.5 3 3 5-6"/>
+    </g>
+    <style>
+      text{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+      .label{font-size:21px;font-weight:600;fill:#F4FAFF}
+      .body{font-size:20px;fill:#E1ECFA}
+      .tiny{font-size:16px;font-weight:600;letter-spacing:1px}
+      .code{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-size:16px}
+    </style>
+  </defs>
+  <rect width="1080" height="282" rx="20" fill="url(#panel)"/>
+  <rect width="1080" height="282" rx="20" fill="url(#grid)"/>
+  <!-- Recording -->
+  <g transform="translate(36 0)">
+    <g stroke="#6EE5C7" stroke-width="2.2" stroke-linecap="round" fill="none">
+      <rect x="7" y="36" width="10" height="16" rx="5"/>
+      <path d="M2 47a10 10 0 0 0 20 0 M12 58v5m-5 0h10"/>
+    </g>
+    <text x="37" y="57" class="label">上传录音</text>
+    <rect y="87" width="245" height="112" rx="14" fill="#0B1A30" stroke="#36506B"/>
+    <path fill="none" stroke="#243C53" d="M12 143h221 M62 98v90m60-90v90m60-90v90" stroke-dasharray="3 4"/>
+    <path fill="none" stroke="url(#wave)" stroke-width="4" stroke-linecap="round" d="M16 140v6 M22 137v12 M28 132v22 M34 139v8 M40 127v32 M46 113v60 M52 125v36 M58 134v18 M64 121v44 M70 108v70 M76 119v48 M82 131v24 M88 137v12 M94 140v6 M100 135v16 M106 126v34 M112 133v20 M118 140v6 M124 128v30 M130 117v52 M136 105v76 M142 115v56 M148 124v38 M154 112v62 M160 129v28 M166 134v18 M172 139v8 M178 135v16 M184 122v42 M190 130v26 M196 111v64 M202 122v42 M208 132v22 M214 136v14 M220 138v10 M226 141v4"/>
+    <text x="1" y="236" class="code" fill="#8EDFCF">meeting.wav</text>
+  </g>
+  <use href="#arrow" x="301" y="143"/>
+  <!-- Transcript -->
+  <g transform="translate(358 0)">
+    <path d="M1 39h24v17H12l-7 6v-6H1z M7 45h12m-12 5h7" stroke="#94CAFF" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+    <text x="38" y="57" class="label">转写原文</text>
+    <rect x="-5" y="86" width="213" height="31" rx="5" fill="#24486B"/>
+    <g class="body">
+      <text y="109">周五发布录音接口。</text>
+      <text y="148">小林周四前补齐上传测试，</text>
+      <text y="187">小周负责更新部署说明。</text>
+    </g>
+    <text y="236" class="code" fill="#9FC9F8">transcript</text>
+  </g>
+  <use href="#arrow" x="631" y="143"/>
+  <!-- Structured summary -->
+  <g transform="translate(692 22)">
+    <path d="M16 0H312L357 45V222Q357 238 341 238H16Q0 238 0 222V16Q0 0 16 0Z" fill="#F2F8FF"/>
+    <path d="M312 0V32Q312 45 325 45H357Z" fill="#B9D5ED"/>
+    <text x="24" y="38" class="tiny" fill="#315F94">摘要</text>
+    <text x="24" y="72" fill="#102E52" font-size="22" font-weight="650">团队确定了发布计划和分工。</text>
+    <path d="M24 90H333" stroke="#C9D9E8"/>
+    <text x="24" y="122" class="tiny" fill="#315F94">要点</text>
+    <text x="80" y="123" fill="#162E4D" font-size="19">录音接口定于周五发布</text>
+    <text x="24" y="164" class="tiny" fill="#08725C">待办</text>
+    <use href="#check" x="80" y="149"/>
+    <use href="#check" x="80" y="187"/>
+    <g font-size="18" fill="#162E4D">
+      <text x="108" y="164">小林周四前补齐上传测试</text>
+      <text x="108" y="202">小周更新部署说明</text>
+    </g>
+  </g>
+</svg>
