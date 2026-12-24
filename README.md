@@ -96,17 +96,19 @@ docker compose up --build -d
 
 ### CLI
 
+在仓库根目录直接运行 `./asr`，无需激活虚拟环境或输入 `.venv/bin/asr`：
+
 ```bash
-.venv/bin/asr process ./meeting.wav        # 上传、等待完成并输出转写和摘要
-.venv/bin/asr upload ./meeting.wav         # 仅上传，返回 recording_id、task_id、status
-.venv/bin/asr task <task_id> --watch       # 查询任务，--watch 等到终态
-.venv/bin/asr show <recording_id>          # 查看录音详情与处理结果
-.venv/bin/asr list --page 1 --page-size 20 # 分页查看录音与最新任务
-.venv/bin/asr retry <task_id> --wait       # 重试失败任务
-.venv/bin/asr delete <recording_id>        # 删除录音、音频和关联任务
+./asr process ./meeting.wav        # 上传、等待完成并输出转写和摘要
+./asr upload ./meeting.wav         # 仅上传，返回 recording_id、task_id、status
+./asr task <task_id> --watch       # 查询任务，--watch 等到终态
+./asr show <recording_id>          # 查看录音详情与处理结果
+./asr list --page 1 --page-size 20 # 分页查看录音与最新任务
+./asr retry <task_id> --wait       # 重试失败任务
+./asr delete <recording_id>        # 删除录音、音频和关联任务
 ```
 
-所有子命令支持 `--base-url`（或 `ASR_BASE_URL`）、`--timeout` 和 `--json`；完整参数见 [详细参考 · CLI](./docs/reference.md#cli)。
+也可以执行 `source .venv/bin/activate` 激活虚拟环境，之后在任意目录直接使用 `asr ...`。所有子命令支持 `--base-url`（或 `ASR_BASE_URL`）、`--timeout` 和 `--json`；完整参数见 [详细参考 · CLI](./docs/reference.md#cli)。
 
 ### HTTP API
 
@@ -177,7 +179,7 @@ RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
   .venv/bin/python -m pytest -q -s tests/test_real_asr.py
 ```
 
-当前结果：**106 passed, 2 skipped**（真实 LLM 与真实 ASR 冒烟测试默认跳过），另已分别显式运行通过。离线测试需要数据库账号在开发库中创建 schema 的权限，每个用例使用独立临时 schema。
+当前结果：**107 passed, 2 skipped**（真实 LLM 与真实 ASR 冒烟测试默认跳过），另已分别显式运行通过。离线测试需要数据库账号在开发库中创建 schema 的权限，每个用例使用独立临时 schema。
 
 联调记录：[docs/day2-acceptance.md](./docs/day2-acceptance.md)、[docs/day3-acceptance.md](./docs/day3-acceptance.md)、[docs/day4-acceptance.md](./docs/day4-acceptance.md)、[docs/asr-acceptance.md](./docs/asr-acceptance.md)。测试覆盖明细和排错表见 [详细参考 · 测试与排错](./docs/reference.md#tests)。
 

@@ -5,21 +5,21 @@
 <a id="cli"></a>
 ## 1. CLI 详细说明
 
-`.venv/bin/asr` 封装 HTTP API，读取本地文件路径并以 `multipart/form-data` 上传给运行中的服务。虚拟环境通过可编辑安装注册该命令；安装后也可用 `.venv/bin/python -m backend.app.cli` 调用。
+在仓库根目录运行 `./asr` 即可使用 CLI：启动脚本会自动优先使用 `.venv/bin/python` 并补充仓库根目录到 `PYTHONPATH`，不需要激活虚拟环境，可用 `ASR_PYTHON` 显式指定解释器。也可以激活虚拟环境后直接运行 `asr`，或通过 `.venv/bin/python -m backend.app.cli` 调用。CLI 封装 HTTP API，读取本地文件路径并以 `multipart/form-data` 上传给运行中的服务。
 
 ```bash
 # 上传并等待完成，输出转写、摘要、要点和待办（进度输出到 stderr）
-.venv/bin/asr process ./meeting.wav
+./asr process ./meeting.wav
 
 # 仅上传并返回 ID
-.venv/bin/asr upload ./meeting.wav
-.venv/bin/asr task <task_id> --watch
-.venv/bin/asr show <recording_id>
+./asr upload ./meeting.wav
+./asr task <task_id> --watch
+./asr show <recording_id>
 
 # 指定服务地址与 JSON 输出，便于脚本集成
-ASR_BASE_URL=http://127.0.0.1:8000 .venv/bin/asr process ./meeting.wav --json
-.venv/bin/asr list --page 1 --page-size 10 --json
-.venv/bin/asr retry <task_id> --wait
+ASR_BASE_URL=http://127.0.0.1:8000 ./asr process ./meeting.wav --json
+./asr list --page 1 --page-size 10 --json
+./asr retry <task_id> --wait
 ```
 
 | 子命令 | 作用 |
@@ -367,14 +367,14 @@ RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
 | [test_real_llm.py](../tests/test_real_llm.py) | 真实模型冒烟：语义包含周五发布、小林带期限、小周不虚构期限、暂不做前端不进入待办 |
 | [test_real_asr.py](../tests/test_real_asr.py) | 真实 faster-whisper 冒烟：`RUN_REAL_ASR=1` 且指定 `ASR_TEST_AUDIO` 时真实转写非空文本 |
 
-2026-12-24 在 Python 3.12、PostgreSQL 16 上验证：**106 个离线测试通过，2 个真实后端测试默认跳过**；显式运行 `RUN_REAL_LLM=1` 和 `RUN_REAL_ASR=1` 均通过。另用真实模型和真实开发库完成了 Day 2 端到端成功链路与重启续跑（记录见 [docs/day2-acceptance.md](./day2-acceptance.md)），Day 3 在隔离测试 schema 下覆盖列表分页、并发重试、处理中删除、迟到写回与删除补偿；真实服务联调记录见 [docs/day3-acceptance.md](./day3-acceptance.md)。CLI 已在运行中的真实服务上完成 `process`、`upload`、`list`、`show` 与 `delete` 联调。Day 4 已从远端全新克隆，通过 Docker Compose 在空数据卷上完成启动、真实模型成功链路、失败重试、重启持久化与删除验证，并核对仓库权限、提交历史和提交链接，记录见 [docs/day4-acceptance.md](./day4-acceptance.md)。真实 faster-whisper 转写与真实 LLM 摘要的端到端联调见 [docs/asr-acceptance.md](./asr-acceptance.md)。
+2026-12-24 在 Python 3.12、PostgreSQL 16 上验证：**107 个离线测试通过，2 个真实后端测试默认跳过**；显式运行 `RUN_REAL_LLM=1` 和 `RUN_REAL_ASR=1` 均通过。另用真实模型和真实开发库完成了 Day 2 端到端成功链路与重启续跑（记录见 [docs/day2-acceptance.md](./day2-acceptance.md)），Day 3 在隔离测试 schema 下覆盖列表分页、并发重试、处理中删除、迟到写回与删除补偿；真实服务联调记录见 [docs/day3-acceptance.md](./day3-acceptance.md)。CLI 已在运行中的真实服务上完成 `process`、`upload`、`list`、`show` 与 `delete` 联调。Day 4 已从远端全新克隆，通过 Docker Compose 在空数据卷上完成启动、真实模型成功链路、失败重试、重启持久化与删除验证，并核对仓库权限、提交历史和提交链接，记录见 [docs/day4-acceptance.md](./day4-acceptance.md)。真实 faster-whisper 转写与真实 LLM 摘要的端到端联调见 [docs/asr-acceptance.md](./asr-acceptance.md)。
 
 | 现象 | 排查方法 |
 |---|---|
 | 找不到 `python3.12` | 检查 `.venv/bin/python -V`；新环境可将创建虚拟环境的命令换成本机 Python 3.12 的实际路径 |
 | 数据库拒绝连接或密码错误 | 先看 `docker ps -a` 和 `docker port 容器名`，再核对库名、账号、密码及终端中是否有同名环境变量。保留旧数据卷时沿用初始化时的密码 |
 | API 正常但测试提示 schema 权限不足 | 建表和创建 schema 所需权限不同。改用可创建 schema 的专用开发库账号 |
-| 找不到 `.venv/bin/asr` 命令 | 在仓库根目录执行 `.venv/bin/python -m pip install -e .` 重新注册入口，或改用 `.venv/bin/python -m backend.app.cli` |
+| 找不到 `asr` 命令 | 在仓库根目录直接运行 `./asr`（自动使用 `.venv/bin/python`）；或执行 `source .venv/bin/activate` 后使用 `asr`；入口缺失时可运行 `.venv/bin/python -m pip install -e .` 重新注册 |
 | CLI 提示无法访问 ASR 服务或超时 | 确认 API 已启动；可用 `--base-url` 或环境变量 `ASR_BASE_URL` 指定其他地址。CLI 不读取 shell 代理配置，避免访问本机服务时被代理拦截 |
 | 服务已启动，访问本地地址却超时 | 若终端配置了代理，可用 `curl --noproxy 127.0.0.1 http://127.0.0.1:8000/openapi.json` 验证直连 |
 | 任务停在 `failed`，`error.code` 是 `LLM_NOT_CONFIGURED` | 填写 `.env` 中 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 后重启服务，再对失败任务调用 `POST /v1/tasks/{task_id}/retry`（或重新上传） |
