@@ -1,0 +1,237 @@
+import asyncio
+import logging
+import time
+from pathlib import Path
+from typing import Any, Self
+
+import asyncpg
+
+from backend.app.services import storage, store
+from backend.app.services.asr import ASRError, MockASR
+
+log = logging.getLogger("uvicorn.error")
+
+
+class TaskFailure(Exception):
+    """可分类记录到任务表、对外只暴露错误码与安全消息的业务失败。"""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _task_fields(claimed: Any) -> str:
+    return (
+        f"task_id={claimed['task_id']} recording_id={claimed['recording_id']} "
+        f"attempt_no={claimed['attempt_no']}"
+    )
+
+
+class WorkerPool:
+    """单进程内固定数量的 asyncio 消费者，PostgreSQL 是唯一任务来源。"""
+
+    def __init__(
+        self,
+        *,
+        pool: asyncpg.Pool,
+        audio_dir: Path,
+        asr: MockASR | Any | None = None,
+        llm: Any | None = None,
+        concurrency: int = 1,
+        poll_seconds: float = 0.5,
+    ):
+        self.pool = pool
+        self.audio_dir = audio_dir.resolve()
+        self.asr = asr or MockASR()
+        self.llm = llm
+        self.concurrency = concurrency
+        self.poll_seconds = poll_seconds
+        self._stopping = asyncio.Event()
+        self._tasks: list[asyncio.Task[None]] = []
+
+    async def start(self) -> None:
+        if self._tasks:
+            return
+        self._stopping.clear()
+        for index in range(self.concurrency):
+            self._tasks.append(
+                asyncio.create_task(self._run(index), name=f"asr-worker-{index}")
+            )
+        log.info("event=workers_started concurrency=%d", self.concurrency)
+
+    async def stop(self, timeout: float = 5.0) -> None:
+        if not self._tasks:
+            return
+        self._stopping.set()
+        _, pending = await asyncio.wait(self._tasks, timeout=timeout)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+        log.info("event=workers_stopped")
+
+    async def __aenter__(self) -> Self:
+        await self.start()
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.stop()
+
+    async def _idle_wait(self) -> None:
+        try:
+            await asyncio.wait_for(self._stopping.wait(), timeout=self.poll_seconds)
+        except TimeoutError:
+            pass
+
+    async def _run(self, index: int) -> None:
+        log.info("event=worker_started worker=%d", index)
+        try:
+            while not self._stopping.is_set():
+                try:
+                    claimed = await store.claim_task(self.pool)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("event=worker_claim_error worker=%d", index)
+                    await self._idle_wait()
+                    continue
+                if claimed is None:
+                    await self._idle_wait()
+                    continue
+                await self._process(claimed)
+        except asyncio.CancelledError:
+            log.info("event=worker_cancelled worker=%d", index)
+            raise
+        finally:
+            log.info("event=worker_stopped worker=%d", index)
+
+    async def _write(self, task_id: Any, operation: Any, *args: Any, attempts: int = 3) -> Any:
+        """数据库短暂失败时有限次退避重试；外部请求不放在这里。"""
+        for attempt in range(1, attempts + 1):
+            try:
+                return await operation(*args)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if attempt == attempts:
+                    raise
+                log.warning(
+                    "event=db_write_retry task_id=%s attempt=%d", task_id, attempt
+                )
+                await asyncio.sleep(0.2 * attempt)
+
+    async def _process(self, claimed: asyncpg.Record) -> None:
+        fields = _task_fields(claimed)
+        started = time.perf_counter()
+        stage = claimed["status"]
+        log.info(
+            "event=task_claimed %s from=%s to=%s claim_id=%s",
+            fields,
+            claimed["old_status"],
+            stage,
+            claimed["claim_id"],
+        )
+        try:
+            path = storage.resolve_audio_path(self.audio_dir, claimed["storage_key"])
+            if path is None or not path.is_file():
+                raise TaskFailure("SOURCE_FILE_MISSING", "源音频文件不存在，请重新上传。")
+            if stage == "transcribing":
+                transcript = await self._transcribe(claimed, path)
+                if transcript is not None:
+                    log.info("event=task_awaiting_summary %s status=summarizing", fields)
+            else:
+                raise TaskFailure("INTERNAL_ERROR", "任务阶段暂时无法处理。")
+        except asyncio.CancelledError:
+            log.info("event=task_interrupted %s stage=%s", fields, stage)
+            raise
+        except TaskFailure as exc:
+            await self._mark_failed(claimed, stage, exc.code, exc.message, started)
+        except Exception:
+            log.exception("event=task_exception %s stage=%s", fields, stage)
+            await self._mark_failed(
+                claimed,
+                stage,
+                "INTERNAL_ERROR",
+                "处理过程中发生内部错误，可重试。",
+                started,
+            )
+
+    async def _transcribe(self, claimed: asyncpg.Record, path: Path) -> str | None:
+        fields = _task_fields(claimed)
+        stage_started = time.perf_counter()
+        log.info("event=asr_started %s", fields)
+        try:
+            transcript = await self.asr.transcribe(path)
+        except ASRError as exc:
+            raise TaskFailure(exc.code, exc.message) from exc
+        except FileNotFoundError as exc:
+            raise TaskFailure("SOURCE_FILE_MISSING", "源音频文件不存在，请重新上传。") from exc
+        duration_ms = int((time.perf_counter() - stage_started) * 1000)
+        log.info(
+            "event=asr_finished %s duration_ms=%d chars=%d",
+            fields,
+            duration_ms,
+            len(transcript),
+        )
+        if not transcript.strip():
+            raise TaskFailure("ASR_EMPTY_RESULT", "转写结果为空，可重试。")
+        updated = await self._write(
+            claimed["task_id"],
+            store.mark_summarizing,
+            self.pool,
+            claimed["recording_id"],
+            claimed["task_id"],
+            claimed["claim_id"],
+            transcript,
+        )
+        if not updated:
+            log.warning("event=stale_write_discarded %s stage=transcribing", fields)
+            return None
+        log.info(
+            "event=task_status_changed %s from=transcribing to=summarizing duration_ms=%d",
+            fields,
+            duration_ms,
+        )
+        return transcript
+
+    async def _mark_failed(
+        self,
+        claimed: asyncpg.Record,
+        stage: str,
+        code: str,
+        message: str,
+        started: float,
+    ) -> None:
+        fields = _task_fields(claimed)
+        try:
+            updated = await self._write(
+                claimed["task_id"],
+                store.mark_failed,
+                self.pool,
+                claimed["recording_id"],
+                claimed["task_id"],
+                claimed["claim_id"],
+                stage,
+                code,
+                message,
+            )
+        except Exception:
+            log.exception("event=task_failed_write_error %s stage=%s code=%s", fields, stage, code)
+            raise
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        if updated:
+            log.warning(
+                "event=task_failed %s stage=%s code=%s duration_ms=%d",
+                fields,
+                stage,
+                code,
+                duration_ms,
+            )
+        else:
+            log.warning(
+                "event=stale_write_discarded %s stage=%s code=%s",
+                fields,
+                stage,
+                code,
+            )

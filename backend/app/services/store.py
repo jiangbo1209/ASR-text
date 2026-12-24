@@ -1,4 +1,4 @@
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import asyncpg
 
@@ -56,3 +56,113 @@ async def get_task(pool: asyncpg.Pool, task_id: UUID) -> asyncpg.Record | None:
            WHERE t.id = $1 AND r.deleting_at IS NULL""",
         task_id,
     )
+
+
+async def recover_claims(pool: asyncpg.Pool) -> int:
+    """单实例启动时释放上一个进程遗留的领取标记，保留已持久化的阶段。"""
+    async with pool.acquire() as conn, conn.transaction():
+        rows = await conn.fetch(
+            """UPDATE tasks
+               SET claim_id = NULL, updated_at = now()
+               WHERE claim_id IS NOT NULL AND status IN ('transcribing', 'summarizing')
+               RETURNING id"""
+        )
+    return len(rows)
+
+
+async def claim_task(pool: asyncpg.Pool) -> asyncpg.Record | None:
+    """用 SKIP LOCKED 领取最早一条可运行任务，并把 pending 推进为 transcribing。"""
+    claim_id = uuid4()
+    return await pool.fetchrow(
+        """WITH candidate AS (
+               SELECT t.id, t.status AS old_status
+               FROM tasks t JOIN recordings r ON r.id = t.recording_id
+               WHERE t.claim_id IS NULL
+                 AND t.status IN ('pending', 'transcribing')
+                 AND r.deleting_at IS NULL
+               ORDER BY t.created_at, t.id
+               FOR UPDATE OF t SKIP LOCKED
+               LIMIT 1
+           ),
+           updated AS (
+               UPDATE tasks t
+               SET claim_id = $1,
+                   status = CASE WHEN t.status = 'pending' THEN 'transcribing' ELSE t.status END,
+                   started_at = COALESCE(t.started_at, now()),
+                   updated_at = now()
+               FROM candidate c
+               WHERE t.id = c.id
+               RETURNING t.id, t.recording_id, t.attempt_no, t.status, t.transcript,
+                         t.claim_id, t.started_at, t.updated_at
+           )
+           SELECT u.id AS task_id, u.recording_id, u.attempt_no, u.status, u.transcript,
+                  u.claim_id, u.started_at, u.updated_at, c.old_status,
+                  r.storage_key
+           FROM updated u
+           JOIN candidate c ON c.id = u.id
+           JOIN recordings r ON r.id = u.recording_id""",
+        claim_id,
+    )
+
+
+async def mark_summarizing(
+    pool: asyncpg.Pool,
+    recording_id: UUID,
+    task_id: UUID,
+    claim_id: UUID,
+    transcript: str,
+) -> bool:
+    async with pool.acquire() as conn, conn.transaction():
+        locked = await conn.fetchval(
+            "SELECT id FROM recordings WHERE id = $1 AND deleting_at IS NULL FOR SHARE",
+            recording_id,
+        )
+        if locked is None:
+            return False
+        status = await conn.execute(
+            """UPDATE tasks
+               SET status = 'summarizing', transcript = $4, updated_at = now()
+               WHERE id = $1 AND recording_id = $2 AND claim_id = $3
+                 AND status = 'transcribing'""",
+            task_id,
+            recording_id,
+            claim_id,
+            transcript,
+        )
+        return status == "UPDATE 1"
+
+
+async def mark_failed(
+    pool: asyncpg.Pool,
+    recording_id: UUID,
+    task_id: UUID,
+    claim_id: UUID,
+    expected_status: str,
+    code: str,
+    message: str,
+) -> bool:
+    if expected_status not in {"pending", "transcribing", "summarizing"}:
+        raise ValueError(f"invalid failure stage: {expected_status}")
+    async with pool.acquire() as conn, conn.transaction():
+        locked = await conn.fetchval(
+            "SELECT id FROM recordings WHERE id = $1 AND deleting_at IS NULL FOR SHARE",
+            recording_id,
+        )
+        if locked is None:
+            return False
+        status = await conn.execute(
+            """UPDATE tasks
+               SET status = 'failed', failed_stage = $5, error_code = $6,
+                   error_message = $7, finished_at = now(), updated_at = now(),
+                   claim_id = NULL
+               WHERE id = $1 AND recording_id = $2 AND claim_id = $3
+                 AND status = $4""",
+            task_id,
+            recording_id,
+            claim_id,
+            expected_status,
+            expected_status,
+            code,
+            message,
+        )
+        return status == "UPDATE 1"

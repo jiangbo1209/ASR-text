@@ -9,6 +9,17 @@ ALLOWED_EXTENSIONS = {".wav", ".mp3", ".m4a", ".aac"}
 CHUNK_SIZE = 1024 * 1024
 
 
+def resolve_audio_path(directory: Path, storage_key: str) -> Path | None:
+    """把数据库中的相对路径限制在音频根目录内。非法路径返回 None。"""
+    if not storage_key or "\x00" in storage_key:
+        return None
+    root = directory.resolve()
+    candidate = (root / storage_key).resolve()
+    if not candidate.is_relative_to(root) or candidate == root:
+        return None
+    return candidate
+
+
 def save_audio(directory: Path, recording_id: UUID, filename: str, stream: BinaryIO):
     """仅在工作线程中调用。客户端文件名只用于展示，不参与目录拼接。"""
     name = filename.replace("\\", "/").split("/")[-1].strip()

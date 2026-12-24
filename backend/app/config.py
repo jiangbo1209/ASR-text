@@ -16,3 +16,5 @@ class Settings(BaseSettings):
     postgres_user: str = "asr_app"
     postgres_password: SecretStr = Field(min_length=1)
     audio_dir: Path = ROOT / "data" / "audio"
+    worker_concurrency: int = Field(default=1, ge=1, le=32)
+    worker_poll_seconds: float = Field(default=0.5, gt=0, le=60)
