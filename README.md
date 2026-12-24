@@ -2,7 +2,7 @@
 
 客户端上传录音后，服务将音频保存到本地磁盘，在 PostgreSQL 中创建录音和任务并立即返回两个 ID。后台协程领取任务，先用 Mock ASR 模拟 5～15 秒转写（约 20% 概率失败），再用真实 LLM 生成一句话摘要、要点和待办。客户端轮询任务状态，完成后读取录音详情。
 
-> **当前版本 · Day 3**　六个必做接口均已实现：上传、任务状态查询、录音列表分页、录音详情、失败任务重试和删除录音。删除录音会清理本地文件并级联删除全部历史任务，同时保留删除标记用于失败补偿和启动恢复。转写是题目要求的 Mock 行为，摘要调用真实模型；未配置模型时服务仍可启动，但任务会在摘要阶段以 `LLM_NOT_CONFIGURED` 失败，不会静默改用假摘要。
+> **当前版本 · Day 3**　六个必做接口均已实现：上传、任务状态查询、录音列表分页、录音详情、失败任务重试和删除录音。删除录音会清理本地文件并级联删除全部历史任务，同时保留删除标记用于失败补偿和启动恢复。转写是题目要求的 Mock 行为，摘要调用真实模型；未配置模型时服务仍可启动，但任务会在摘要阶段以 `LLM_NOT_CONFIGURED` 失败，不会静默改用假摘要。另提供命令行工具 `asr`，可直接按本地文件路径上传并等待处理结果。
 
 [启动服务](#start) · [最短体验路径](#demo) · [接口与错误码](#api) · [架构与技术取舍](#design) · [表结构与一致性](#schema) · [状态、重启与失败](#recovery) · [测试与排错](#tests) · [已知限制](#roadmap)
 
@@ -85,6 +85,41 @@ test -f .env || cp .env.example .env
 
 <a id="demo"></a>
 ## 2. 最短体验路径
+
+### 命令行工具（按本地路径上传与处理）
+
+`.venv/bin/asr` 是对 HTTP API 的封装：读取本地文件路径并以 `multipart/form-data` 上传给运行中的服务，不需要手工拼 curl 或复制 ID。虚拟环境通过可编辑安装注册该命令；新环境执行 `.venv/bin/python -m pip install -e .` 后生效，也可用 `.venv/bin/python -m backend.app.cli` 代替 `.venv/bin/asr`。
+
+```bash
+# 按路径上传并等待处理完成，输出转写、摘要、要点和待办（进度输出到 stderr）
+.venv/bin/asr process ./meeting.wav
+
+# 只上传并立即返回 recording_id / task_id；随后可轮询任务或查看详情
+.venv/bin/asr upload ./meeting.wav
+.venv/bin/asr task <task_id> --watch
+.venv/bin/asr show <recording_id>
+```
+
+| 子命令 | 作用 |
+|---|---|
+| `upload PATH` | 读取本地文件并上传，立即打印 `recording_id`、`task_id` 和 `status` |
+| `process PATH` | 上传文件并轮询任务到终态；`done` 时打印转写和摘要，`failed` 时退出码为 1 |
+| `task TASK_ID [--watch]` | 查询任务状态；`--watch` 持续轮询直到 `done` 或 `failed` |
+| `retry TASK_ID [--wait]` | 重试失败任务；`--wait` 等待新任务完成并打印结果 |
+| `list [--page N --page-size N]` | 分页查看录音及最新任务状态 |
+| `show RECORDING_ID` | 查看录音详情、转写和摘要结果 |
+| `delete RECORDING_ID` | 删除录音、音频文件及全部关联任务 |
+
+所有子命令支持 `--base-url`（默认读取环境变量 `ASR_BASE_URL`，未设置时为 `http://127.0.0.1:8000`）、`--timeout`（单次 HTTP 请求超时秒数，默认 30）和 `--json`（向 stdout 输出机器可读 JSON；进度与错误仍写到 stderr）。等待类子命令还支持 `--poll-interval`（默认 1 秒）和 `--wait-timeout`（默认 180 秒）。成功返回退出码 0；HTTP/网络失败、参数错误、等待超时或任务失败返回 1，并在 stderr 给出中文原因或重试建议。
+
+```bash
+# 指定服务地址与 JSON 输出，便于脚本集成
+ASR_BASE_URL=http://127.0.0.1:8000 .venv/bin/asr process ./meeting.wav --json
+.venv/bin/asr list --page 1 --page-size 10 --json
+.venv/bin/asr retry <task_id> --wait
+```
+
+### 使用 curl 验证协议
 
 保留 API 运行的终端，另开一个终端进入仓库根目录。以下示例使用非空测试字节验证协议并走完整条 Mock ASR → 真实摘要链路，无需自备音频或安装 jq。**Mock ASR 每次随机等待 5～15 秒并有约 20% 概率失败**；失败时可调用重试接口或重新上传。
 
@@ -429,16 +464,19 @@ RUN_REAL_LLM=1 .venv/bin/python -m pytest -q -s tests/test_real_llm.py
 | [test_recordings_list.py](./tests/test_recordings_list.py) | 列表稳定排序、相同创建时间按 ID 倒序、分页与越界页、总数与分页一致性、最新任务选择、多次重试不增加条目、删除中录音隐藏、默认分页与非法参数 |
 | [test_retry.py](./tests/test_retry.py) | 失败重试返回 202 并保留旧任务失败原因、列表与详情切换到新任务、四种非失败状态 409、不存在或删除中 404/非法 ID 400、源文件缺失 409、旧失败任务指向已有后继、最新失败任务可继续生成后继、并发重试只产生一条后继 |
 | [test_delete.py](./tests/test_delete.py) | 含多次重试的录音删除后文件/录音/全部任务消失、五种任务状态均可删除、摘要中删除后迟到 LLM 响应不写回、文件删除失败保留标记可重试、数据库不可用保留标记可重试、启动补偿清理失败继续与再次清理成功 |
+| [test_cli.py](./tests/test_cli.py) | CLI multipart 路径上传与 JSON 输出、`process` 轮询与终态结果、失败任务退出码与重试提示、retry 409 与 `--wait`、list/show/task/delete、API 错误结构、缺文件与网络错误、base URL 解析 |
 | [test_real_llm.py](./tests/test_real_llm.py) | 真实模型冒烟：语义包含周五发布、小林带期限、小周不虚构期限、暂不做前端不进入待办 |
 | [requests.http](./requests.http) | 对运行中的 API 验证上传、任务查询、列表分页、录音详情、失败重试、删除、非法文件、非法分页、未知 ID 和错误 ID 格式 |
 
-2026-12-24 在 Python 3.12、PostgreSQL 16 上验证：**89 个离线测试通过，1 个真实模型测试默认跳过**；单独运行 `RUN_REAL_LLM=1` 时真实模型冒烟通过。另用真实模型和真实开发库完成了 Day 2 端到端成功链路与重启续跑（记录见 [docs/day2-acceptance.md](./docs/day2-acceptance.md)），Day 3 在隔离测试 schema 下覆盖列表分页、并发重试、处理中删除、迟到写回与删除补偿；真实服务联调记录见 [docs/day3-acceptance.md](./docs/day3-acceptance.md)。
+2026-12-24 在 Python 3.12、PostgreSQL 16 上验证：**95 个离线测试通过，1 个真实模型测试默认跳过**；单独运行 `RUN_REAL_LLM=1` 时真实模型冒烟通过。另用真实模型和真实开发库完成了 Day 2 端到端成功链路与重启续跑（记录见 [docs/day2-acceptance.md](./docs/day2-acceptance.md)），Day 3 在隔离测试 schema 下覆盖列表分页、并发重试、处理中删除、迟到写回与删除补偿；真实服务联调记录见 [docs/day3-acceptance.md](./docs/day3-acceptance.md)。CLI 已在运行中的真实服务上完成 `process`、`upload`、`list`、`show` 与 `delete` 联调。
 
 | 现象 | 排查方法 |
 |---|---|
 | 找不到 `python3.12` | 如果已有 `.venv`，用 `.venv/bin/python -V` 检查版本并按 A 启动。新环境可将创建虚拟环境的命令换成本机 Python 3.12 的实际路径 |
 | 数据库拒绝连接或密码错误 | 先看 `docker ps -a` 和 `docker port 容器名`，再核对库名、账号、密码及终端中是否有同名环境变量。保留旧数据卷时沿用初始化时的密码 |
 | API 正常但测试提示 schema 权限不足 | 建表和创建 schema 所需权限不同。改用可创建 schema 的专用开发库账号 |
+| 找不到 `.venv/bin/asr` 命令 | 在仓库根目录执行 `.venv/bin/python -m pip install -e .` 重新注册入口，或改用 `.venv/bin/python -m backend.app.cli` |
+| CLI 提示无法访问 ASR 服务或超时 | 确认 API 已启动；可用 `--base-url` 或环境变量 `ASR_BASE_URL` 指定其他地址。CLI 不读取 shell 代理配置，避免访问本机服务时被代理拦截 |
 | 服务已启动，访问本地地址却超时 | 若终端配置了代理，可用 `curl --noproxy 127.0.0.1 http://127.0.0.1:8000/openapi.json` 验证直连 |
 | 任务停在 `failed`，`error.code` 是 `LLM_NOT_CONFIGURED` | 填写 `.env` 中 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 后重启服务，再对失败任务调用 `POST /v1/tasks/{task_id}/retry`（或重新上传） |
 | 任务失败 `ASR_MOCK_FAILED` | 原题要求的约 20% 随机失败，可调用重试接口或重新上传一份；日志中 `asr_finished` 后不会出现 `llm_request_started` |
@@ -458,7 +496,7 @@ RUN_REAL_LLM=1 .venv/bin/python -m pytest -q -s tests/test_real_llm.py
 
 | 阶段 | 内容 |
 |---|---|
-| Day 3（已完成） | `GET /v1/recordings` 分页与最新任务状态、`POST /v1/tasks/{task_id}/retry` 失败重试与防重、`DELETE /v1/recordings/{id}` 文件和关联数据清理 |
+| Day 3（已完成） | `GET /v1/recordings` 分页与最新任务状态、`POST /v1/tasks/{task_id}/retry` 失败重试与防重、`DELETE /v1/recordings/{id}` 文件和关联数据清理；附带按本地路径上传/处理的 `asr` CLI |
 | Day 4（待执行） | 完整回归、一键启动与 Compose、全新克隆验收及交付检查 |
 
 阶段验收条件、状态机和选做项见[开发计划](./阶段性的工作.md)，验证记录见 [docs/day2-acceptance.md](./docs/day2-acceptance.md) 和 [docs/day3-acceptance.md](./docs/day3-acceptance.md)，提交历史可在[提交记录](https://github.com/jiangbo1209/ASR-text/commits/main/)查看。
