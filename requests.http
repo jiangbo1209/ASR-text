@@ -1,7 +1,9 @@
-# VS Code REST Client：先执行第 1 条上传；第 2 条可重复执行以观察 pending → transcribing → summarizing → done/failed。
-# 第 3 条在任务完成后返回原文和摘要；未完成或失败时 transcript/result 为 null。
-# 演示正文仅为校验接口的非空字节。Mock ASR 随机等待 5～15 秒、约 20% 失败；失败时重新执行第 1 条上传。
-# 若改用本地真实音频，把第 1 条改成文件片段（REST Client 支持 < ./meeting.wav），或使用 README 的 curl 命令。
+# 兼容 VS Code REST Client（命名请求与 {{name.response.body.$.path}} 变量语法），也可按注释改写为 curl / JetBrains HTTP Client。
+# 顺序：1 上传保存 upload → 2 轮询任务直到 done/failed → 3 查询录音列表 → 4 查询录音详情。
+# 只有当第 1 条任务为 failed 且是最新任务时，第 5 条重试才返回 202；第 6 条查询新任务，第 7 条重复重试旧 ID 预期 409 TASK_ALREADY_RETRIED（details.task_id 指向新任务）。
+# 第 8 条删除录音返回 204 空响应体；第 9～11 条确认详情、任务和重复删除均为 404。
+# 演示正文仅为校验接口的非空字节。Mock ASR 随机等待 5～15 秒、约 20% 失败；失败时可执行第 5 条重试或重新执行第 1 条上传。
+# 若改用本地真实音频，把第 1 条正文替换为 `< ./meeting.wav`（REST Client 支持文件片段），并使用实际存在的路径。
 @baseUrl = http://127.0.0.1:8000
 
 ### 1. 创建录音和任务，预期 202 + pending
@@ -19,10 +21,35 @@ upload-test-payload
 ### 2. 查询任务状态，重复执行直到 done 或 failed
 GET {{baseUrl}}/v1/tasks/{{upload.response.body.$.task_id}}
 
-### 3. 任务 done 后读取录音详情（原文 + summary/key_points/todos）
+### 3. 录音列表，预期 200，按创建时间倒序且包含最新任务
+GET {{baseUrl}}/v1/recordings?page=1&page_size=20
+
+### 4. 读取录音详情；任务 done 后包含原文和 summary/key_points/todos，未完成或失败时为 null
 GET {{baseUrl}}/v1/recordings/{{upload.response.body.$.recording_id}}
 
-### 4. 非法扩展名，预期 400 INVALID_EXTENSION
+### 5. 重试失败任务，预期 202 + 新 pending 任务；非失败任务预期 409 TASK_NOT_FAILED
+# @name retry
+POST {{baseUrl}}/v1/tasks/{{upload.response.body.$.task_id}}/retry
+
+### 6. 查询重试创建的新任务（仅第 5 条成功后执行）
+GET {{baseUrl}}/v1/tasks/{{retry.response.body.$.task_id}}
+
+### 7. 重复重试同一旧任务，预期 409 TASK_ALREADY_RETRIED，details.task_id 为新任务 ID
+POST {{baseUrl}}/v1/tasks/{{upload.response.body.$.task_id}}/retry
+
+### 8. 删除录音，预期 204 空响应体（文件、录音及全部历史任务一起清理）
+DELETE {{baseUrl}}/v1/recordings/{{upload.response.body.$.recording_id}}
+
+### 9. 删除后查询录音详情，预期 404 RECORDING_NOT_FOUND
+GET {{baseUrl}}/v1/recordings/{{upload.response.body.$.recording_id}}
+
+### 10. 删除后查询原任务，预期 404 TASK_NOT_FOUND
+GET {{baseUrl}}/v1/tasks/{{upload.response.body.$.task_id}}
+
+### 11. 重复删除已清理的录音，预期 404 RECORDING_NOT_FOUND
+DELETE {{baseUrl}}/v1/recordings/{{upload.response.body.$.recording_id}}
+
+### 12. 非法扩展名，预期 400 INVALID_EXTENSION
 POST {{baseUrl}}/v1/recordings
 Content-Type: multipart/form-data; boundary=AsrBoundary
 
@@ -33,14 +60,26 @@ Content-Type: application/octet-stream
 invalid-extension
 --AsrBoundary--
 
-### 5. 不存在的任务，预期 404 TASK_NOT_FOUND
+### 13. 非法分页参数，预期 400 INVALID_PAGE
+GET {{baseUrl}}/v1/recordings?page=0&page_size=20
+
+### 14. 超出范围的每页数量，预期 400 INVALID_PAGE
+GET {{baseUrl}}/v1/recordings?page=1&page_size=101
+
+### 15. 不存在的任务，预期 404 TASK_NOT_FOUND
 GET {{baseUrl}}/v1/tasks/00000000-0000-0000-0000-000000000000
 
-### 6. 不存在的录音，预期 404 RECORDING_NOT_FOUND
+### 16. 重试不存在的任务，预期 404 TASK_NOT_FOUND
+POST {{baseUrl}}/v1/tasks/00000000-0000-0000-0000-000000000000/retry
+
+### 17. 不存在的录音，预期 404 RECORDING_NOT_FOUND
 GET {{baseUrl}}/v1/recordings/00000000-0000-0000-0000-000000000000
 
-### 7. 非法任务 ID，预期 400 INVALID_ID
+### 18. 删除不存在的录音，预期 404 RECORDING_NOT_FOUND
+DELETE {{baseUrl}}/v1/recordings/00000000-0000-0000-0000-000000000000
+
+### 19. 非法任务 ID，预期 400 INVALID_ID
 GET {{baseUrl}}/v1/tasks/invalid
 
-### 8. 非法录音 ID，预期 400 INVALID_ID
-GET {{baseUrl}}/v1/recordings/invalid
+### 20. 非法录音 ID，预期 400 INVALID_ID
+DELETE {{baseUrl}}/v1/recordings/invalid
