@@ -1,5 +1,6 @@
 .DS_Store
 .venv/
+.venv-cli/
 __pycache__/
 *.py[cod]
 *.egg-info/

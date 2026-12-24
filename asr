@@ -1,0 +1,26 @@
+#!/bin/sh
+# 在宿主机读取用户输入的路径，无需将个人录音目录挂载到 API 容器。
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+python="$root/.venv/bin/python"
+if [ ! -x "$python" ] || ! "$python" -c 'import httpx' 2>/dev/null; then
+    # 仅使用 Docker 部署的机器只需 HTTP 客户端，无需安装数据库驱动或转写模型。
+    python="$root/.venv-cli/bin/python"
+    if [ ! -x "$python" ]; then
+        command -v python3 >/dev/null || {
+            echo '请先安装 Python 3.10 或更高版本。' >&2
+            exit 1
+        }
+        python3 -c 'import sys; sys.exit(sys.version_info < (3,10))' || {
+            echo '请使用 Python 3.10 或更高版本。' >&2
+            exit 1
+        }
+        python3 -m venv "$root/.venv-cli"
+    fi
+    if ! "$python" -c 'import httpx' 2>/dev/null; then
+        echo '正在准备独立命令行环境…' >&2
+        "$python" -m pip install -q --disable-pip-version-check 'httpx>=0.27,<1'
+    fi
+fi
+export PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+exec "$python" -m backend.app.cli "$@"

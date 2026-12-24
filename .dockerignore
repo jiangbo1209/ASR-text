@@ -1,6 +1,7 @@
 .git
 .gitignore
 .venv
+.venv-cli
 .env
 .env.*
 data

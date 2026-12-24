@@ -4,11 +4,14 @@ import mimetypes
 import os
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
+
+from backend.app import terminal
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 TERMINAL_STATUSES = {"done", "failed"}
@@ -16,6 +19,9 @@ TERMINAL_STATUSES = {"done", "failed"}
 
 class CliError(Exception):
     """面向用户的命令行错误，统一在 main 中转成退出码和中文提示。"""
+
+
+SESSION_ERRORS = (CliError, httpx.HTTPError, OSError, ValueError, KeyError, TypeError)
 
 
 def _positive_float(value: str) -> float:
@@ -103,14 +109,20 @@ def wait_for_task(
     poll_interval: float,
     wait_timeout: float,
     show_progress: bool,
+    on_status: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     deadline = time.monotonic() + wait_timeout
     last_status: str | None = None
     while True:
         task = _expect_json(client.get(f"/v1/tasks/{task_id}"))
         status = str(task.get("status"))
-        if show_progress and status != last_status:
-            print(f"[任务 {task_id}] 状态: {status}", file=sys.stderr, flush=True)
+        if status not in terminal.STAGES:
+            raise CliError(f"无法识别的任务状态：{status}")
+        if status != last_status:
+            if on_status:
+                on_status(status)
+            elif show_progress:
+                print(f"[任务 {task_id}] 状态: {status}", file=sys.stderr, flush=True)
             last_status = status
         if status in TERMINAL_STATUSES:
             return task
@@ -118,7 +130,11 @@ def wait_for_task(
         if remaining <= 0:
             raise CliError(
                 f"等待任务 {task_id} 超时（{wait_timeout:g} 秒），当前状态为 {status}；"
-                f"可稍后执行 `asr task {task_id} --watch` 继续查看。"
+                + (
+                    "输入 /watch 继续查看。"
+                    if on_status
+                    else f"可稍后执行 `asr task {task_id} --watch` 继续查看。"
+                )
             )
         time.sleep(min(poll_interval, remaining))
 
@@ -349,7 +365,99 @@ def cmd_delete(args: argparse.Namespace, client: httpx.Client) -> int:
     return 0
 
 
-def _add_common_options(parser: argparse.ArgumentParser) -> None:
+def _watch_interactive(args: argparse.Namespace, client: httpx.Client, task_id: str) -> bool:
+    print(f"  任务 ID  {task_id}", flush=True)
+    task = wait_for_task(
+        client,
+        task_id,
+        poll_interval=args.poll_interval,
+        wait_timeout=args.wait_timeout,
+        show_progress=False,
+        on_status=lambda state: print(f"  · {terminal.STAGES[state]}", flush=True),
+    )
+    if task["status"] == "failed":
+        error = task.get("error") or {}
+        print(f"  {error.get('code', 'FAILED')}  {error.get('message', '任务失败')}")
+        print(f"  重试此任务：/retry {task_id}")
+        return False
+    detail = _get_recording(client, task["recording_id"])
+    terminal.print_detail(detail)
+    return True
+
+
+def _session_error(exc: Exception) -> None:
+    if isinstance(exc, httpx.HTTPError):
+        print(f"  请求失败：{exc}。请检查服务地址及网络，已提交的任务可用 /watch 查询。")
+    elif isinstance(exc, (KeyError, TypeError)):
+        print("  响应格式异常，请确认服务地址指向 ASR-text。")
+    else:
+        print(f"  错误：{exc}")
+
+
+def cmd_shell(args: argparse.Namespace, client: httpx.Client) -> int:
+    print(terminal.accent("\n  ASR-text   录音转写与智能摘要"))
+    print(f"  服务地址  {client.base_url.copy_with(username=None, password=None)}")
+    print("  拖入文件或文件夹，按回车上传。支持 WAV、MP3、M4A、AAC（每个 ≤ 50 MiB）。")
+    print("  文件夹按文件名逐个处理，仅当前层。转写方式取决于服务端配置。")
+    print("  /help 帮助   /watch 继续查看   /retry 重试   /quit 退出")
+    last_task: str | None = None
+    while True:
+        try:
+            raw = input(terminal.accent("\n录音路径 › ")).strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if not raw:
+            continue
+        if raw.lower() in {"/quit", "/exit", "quit", "exit", "q"}:
+            return 0
+        if raw.lower() in {"/help", "help", "?"}:
+            print(terminal.HELP)
+            continue
+
+        try:
+            command, *rest = raw.split(maxsplit=1)
+            if command in {"/watch", "/retry"}:
+                chosen = rest[0] if rest else last_task
+                if not chosen:
+                    print("  尚无任务，请先上传录音或在命令后填写任务 ID。")
+                    continue
+                try:
+                    task_id = str(UUID(chosen))
+                except ValueError:
+                    print("  请输入有效的任务 ID。")
+                    continue
+                if command == "/retry":
+                    task_id = _expect_json(client.post(f"/v1/tasks/{task_id}/retry"))["task_id"]
+                last_task = task_id
+                _watch_interactive(args, client, task_id)
+                continue
+
+            paths = terminal.audio_files(raw)
+            completed = 0
+            for index, path in enumerate(paths, 1):
+                print(terminal.accent(f"\n  [{index}/{len(paths)}] {path.name}"), flush=True)
+                try:
+                    size = path.stat().st_size
+                    if not 0 < size <= terminal.MAX_BYTES:
+                        raise CliError("录音为空或超过 50 MiB，已跳过。")
+                    print("  · 正在上传", flush=True)
+                    info = _upload_path(client, path)
+                    last_task = info["task_id"]
+                    completed += _watch_interactive(args, client, last_task)
+                except SESSION_ERRORS as exc:
+                    _session_error(exc)
+            if len(paths) > 1:
+                print(
+                    f"  本批共 {len(paths)} 个文件，成功 {completed}，未完成 {len(paths) - completed}。"
+                )
+        except KeyboardInterrupt:
+            print("\n  已停止等待和剩余上传。已提交的任务仍在服务端运行。")
+        except SESSION_ERRORS as exc:
+            _session_error(exc)
+
+
+def _add_common_options(parser: argparse.ArgumentParser, *, interactive: bool = False) -> None:
     parser.add_argument(
         "--base-url",
         default=None,
@@ -361,7 +469,8 @@ def _add_common_options(parser: argparse.ArgumentParser) -> None:
         default=30.0,
         help="单次 HTTP 请求超时秒数（默认 30）",
     )
-    parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    if not interactive:
+        parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
 
 
 def _add_wait_options(parser: argparse.ArgumentParser) -> None:
@@ -375,7 +484,7 @@ def _add_wait_options(parser: argparse.ArgumentParser) -> None:
         "--wait-timeout",
         type=_positive_float,
         default=180.0,
-        help="等待任务完成的最长秒数（默认 180）",
+        help="等待任务完成的最长秒数（默认 %(default)g）",
     )
 
 
@@ -386,6 +495,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version="asr 0.1.0")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    shell = subparsers.add_parser("shell", help="进入交互终端，按路径处理录音或文件夹（默认）")
+    _add_common_options(shell, interactive=True)
+    _add_wait_options(shell)
+    shell.set_defaults(func=cmd_shell, wait_timeout=1800.0)
 
     upload = subparsers.add_parser(
         "upload",
@@ -447,7 +561,15 @@ def main(
     client: httpx.Client | None = None,
 ) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    options = list(sys.argv[1:] if argv is None else argv)
+    if not options or options[0].split("=")[0] in {
+        "--base-url",
+        "--timeout",
+        "--wait-timeout",
+        "--poll-interval",
+    }:
+        options.insert(0, "shell")
+    args = parser.parse_args(options)
     base_url = _resolve_base_url(args.base_url)
     owns_client = client is None
     active_client = client

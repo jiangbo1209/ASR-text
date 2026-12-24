@@ -358,3 +358,134 @@ def test_cli_missing_file_network_error_and_base_url(tmp_path, capsys, monkeypat
     monkeypatch.setenv("ASR_BASE_URL", "https://example.test/")
     assert cli._resolve_base_url(None) == "https://example.test"
     assert cli._resolve_base_url("http://override.test") == "http://override.test"
+
+
+def run_session(monkeypatch, handler, lines, options=()):
+    commands = iter(lines)
+
+    def read_line(prompt):
+        line = next(commands, None)
+        if line is None:
+            raise EOFError
+        return line
+
+    monkeypatch.setattr("builtins.input", read_line)
+    with make_client(handler) as client:
+        assert cli.main(options, client=client) == 0
+
+
+def test_shell_default_drag_drop_and_result(tmp_path, monkeypatch, capsys):
+    audio = tmp_path / "团队 例会 (1).M4A"
+    audio.write_bytes(b"demo-audio")
+    statuses = iter(["pending", "transcribing", "summarizing", "done"])
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+
+    def handler(request):
+        if request.method == "POST":
+            assert request.url.path == "/v1/recordings"
+            assert b"demo-audio" in request.read()
+            return httpx.Response(202, json=UPLOAD_RESULT)
+        if request.url.path == "/v1/tasks/" + UPLOAD_RESULT["task_id"]:
+            return httpx.Response(200, json={**UPLOAD_RESULT, "status": next(statuses)})
+        assert request.url.path == "/v1/recordings/" + DETAIL["recording_id"]
+        return httpx.Response(200, json=DETAIL)
+
+    escaped = str(audio).replace(" ", r"\ ").replace("(", r"\(").replace(")", r"\)")
+    run_session(monkeypatch, handler, [escaped + " ", "/help", "/quit"])
+    out = capsys.readouterr().out
+    assert audio.name in out and "排队中" in out and "正在转写" in out and "正在生成摘要" in out
+    assert DETAIL["transcript"] in out
+    assert DETAIL["result"]["summary"] in out
+    assert "• 周五发布录音接口" in out and "[ ] 小林周四前" in out
+    assert "/watch [任务 ID]" in out
+
+
+def test_shell_directory_order_skip_invalid_and_continue(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "会议 文件夹"
+    folder.mkdir()
+    for name in ["b.mp3", "A.WAV", "c.aac", ".private.wav", "notes.txt"]:
+        (folder / name).write_bytes(name.encode())
+    (folder / "empty.wav").touch()
+    (folder / "child").mkdir()
+    (folder / "child" / "skip.wav").write_bytes(b"nested")
+    (folder / "link.wav").symlink_to(folder / "A.WAV")
+    seen = []
+
+    def handler(request):
+        if request.method == "POST":
+            seen.append(request.read().split(b'filename="')[1].split(b'"')[0])
+            if len(seen) == 1:
+                raise httpx.ConnectError("offline", request=request)
+            return httpx.Response(202, json=UPLOAD_RESULT)
+        if "/tasks/" in request.url.path:
+            task = FAILED_TASK if len(seen) == 2 else {**UPLOAD_RESULT, "status": "done"}
+            return httpx.Response(200, json=task)
+        return httpx.Response(200, json=DETAIL)
+
+    run_session(monkeypatch, handler, [f'"{folder}"', "exit"], ["shell"])
+    out = capsys.readouterr().out
+    assert seen == [b"A.WAV", b"b.mp3", b"c.aac"]
+    assert "offline" in out and "ASR_MOCK_FAILED" in out and "已跳过" in out
+    assert "共 4 个文件，成功 1" in out
+
+
+def test_shell_retry_and_watch_without_reupload(tmp_path, monkeypatch, capsys):
+    path = write_audio(tmp_path)
+    new_id = "33333333-3333-4333-8333-333333333333"
+    posted = []
+
+    def handler(request):
+        if request.method == "POST":
+            posted.append(request.url.path)
+            if request.url.path.endswith("/retry"):
+                return httpx.Response(202, json={**UPLOAD_RESULT, "task_id": new_id})
+            return httpx.Response(202, json=UPLOAD_RESULT)
+        if request.url.path.endswith(UPLOAD_RESULT["task_id"]):
+            return httpx.Response(200, json=FAILED_TASK)
+        if request.url.path.endswith(new_id):
+            return httpx.Response(200, json={**UPLOAD_RESULT, "task_id": new_id, "status": "done"})
+        return httpx.Response(200, json=DETAIL)
+
+    run_session(monkeypatch, handler, [str(path), "/retry", "/watch", "q"])
+    out = capsys.readouterr().out
+    assert posted == ["/v1/recordings", f"/v1/tasks/{UPLOAD_RESULT['task_id']}/retry"]
+    assert "ASR_MOCK_FAILED" in out and out.count(DETAIL["transcript"]) == 2
+
+
+def test_shell_invalid_paths_and_eof(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "x.txt").write_text("hello")
+    with (tmp_path / "big.wav").open("wb") as f:
+        f.truncate(50 * 1024 * 1024 + 1)
+
+    def reject(request):
+        raise AssertionError("invalid input should stay local")
+
+    run_session(
+        monkeypatch, reject, ["", "/watch", "/retry bad", "none", "x.txt", "empty", "big.wav"]
+    )
+    out = capsys.readouterr().out
+    for hint in ["尚无任务", "有效的任务 ID", "找不到文件", "仅支持", "没有可处理", "超过 50 MiB"]:
+        assert hint in out
+
+
+def test_shell_interrupt_batch_and_resume(tmp_path, monkeypatch, capsys):
+    write_audio(tmp_path)
+    (tmp_path / "other.wav").write_bytes(b"second")
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        if request.method == "POST":
+            return httpx.Response(202, json=UPLOAD_RESULT)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        if "/tasks/" in request.url.path:
+            return httpx.Response(200, json={**UPLOAD_RESULT, "status": "done"})
+        return httpx.Response(200, json=DETAIL)
+
+    run_session(monkeypatch, handler, [str(tmp_path), "/watch", "q"])
+    assert calls.count("/v1/recordings") == 1
+    out = capsys.readouterr().out
+    assert "已停止等待" in out and DETAIL["transcript"] in out
