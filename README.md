@@ -119,6 +119,19 @@ asr delete <recording_id>        # 删除录音、音频和关联任务
 
 连接远程服务时加 `--base-url http://<服务器公网 IP>:8000`（或设置 `ASR_BASE_URL`）。所有子命令支持 `--base-url`、`--timeout` 和 `--json`；完整参数见 [详细参考 · CLI](./docs/reference.md#cli)。
 
+### API 调试文件
+
+打开仓库根目录的 [requests.http](./requests.http)。文件包含 **22 条请求**，覆盖 6 个业务接口。安装 VS Code 扩展 REST Client（`humao.rest-client`），启动服务后按需修改文件顶部的 `@baseUrl`，在每条请求上方点击 **Send Request**。
+
+| 请求编号 | 操作 | 核对结果 |
+|---|---|---|
+| 1～4 | 上传、轮询任务、查列表和详情 | 上传返回 202。后续请求自动读取上传响应中的两个 ID。重复执行第 2 条直到终态，成功后第 4 条应包含原文和摘要 |
+| 5～7 | 原任务失败时重试 | 第 5 条返回 202 后，用第 6 条查新任务。第 7 条重复请求原任务，预期 409。原任务已成功时可跳过本组 |
+| 8～12 | 可选清理与复查 | **第 8 条会删除最近一次成功上传所引用的文件、录音和全部任务。** 确认后再执行。删除后查询应返回 404，第 11 条仅在重试成功创建新任务后使用 |
+| 13～22 | 独立的异常请求 | 检查非法扩展名、缺文件、分页越界参数、资源不存在和 UUID 格式错误 |
+
+默认 Mock 转写可直接使用内置测试字节。真实转写时，将第 1 条请求里的 `upload-test-payload` 整行替换为 `< ./meeting.wav`，把音频放在调试文件旁。若服务未配置真实 LLM，转写成功后会得到 `LLM_NOT_CONFIGURED`，可用来验证失败重试。请逐条执行，避免轮询结束前误触清理操作。
+
 ### HTTP API
 
 | 方法 | 路径 | 说明 |
@@ -132,8 +145,8 @@ asr delete <recording_id>        # 删除录音、音频和关联任务
 
 ```bash
 curl -F 'file=@./meeting.wav' http://127.0.0.1:8000/v1/recordings
-curl http://127.0.0.1:8000/v1/tasks/<task_id>
-curl http://127.0.0.1:8000/v1/recordings/<recording_id>
+curl 'http://127.0.0.1:8000/v1/tasks/<task_id>'
+curl 'http://127.0.0.1:8000/v1/recordings/<recording_id>'
 ```
 
 状态流转为 `pending → transcribing → summarizing → done`，任一阶段异常进入 `failed`。统一错误结构为 `{"error": {"code", "message", "request_id", "details"}}`；完整字段、错误码和响应示例见 [详细参考 · API](./docs/reference.md#api)。
