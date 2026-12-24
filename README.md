@@ -170,7 +170,7 @@ flowchart LR
 RUN_REAL_LLM=1 .venv/bin/python -m pytest -q -s tests/test_real_llm.py
 ```
 
-离线测试需要数据库账号在开发库中创建 schema 的权限，每个用例使用独立临时 schema。当前验证结果：**95 passed, 1 skipped**（真实模型测试默认跳过）。联调记录见 [docs/day2-acceptance.md](./docs/day2-acceptance.md) 和 [docs/day3-acceptance.md](./docs/day3-acceptance.md)，测试覆盖明细和完整排错表见 [详细参考 · 测试与排错](./docs/reference.md#tests)。
+离线测试需要数据库账号在开发库中创建 schema 的权限，每个用例使用独立临时 schema。当前验证结果：**95 passed, 1 skipped**（真实模型测试默认跳过）。联调记录见 [docs/day2-acceptance.md](./docs/day2-acceptance.md)、[docs/day3-acceptance.md](./docs/day3-acceptance.md) 和 [docs/day4-acceptance.md](./docs/day4-acceptance.md)，测试覆盖明细和完整排错表见 [详细参考 · 测试与排错](./docs/reference.md#tests)。
 
 常见排查：
 

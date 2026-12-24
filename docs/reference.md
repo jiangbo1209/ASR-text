@@ -325,7 +325,7 @@ RUN_REAL_LLM=1 .venv/bin/python -m pytest -q -s tests/test_real_llm.py
 | [test_real_llm.py](../tests/test_real_llm.py) | 真实模型冒烟：语义包含周五发布、小林带期限、小周不虚构期限、暂不做前端不进入待办 |
 | [requests.http](../requests.http) | 对运行中的 API 验证上传、任务查询、列表分页、录音详情、失败重试、删除、非法文件、非法分页、未知 ID 和错误 ID 格式 |
 
-2026-12-24 在 Python 3.12、PostgreSQL 16 上验证：**95 个离线测试通过，1 个真实模型测试默认跳过**；单独运行 `RUN_REAL_LLM=1` 时真实模型冒烟通过。另用真实模型和真实开发库完成了 Day 2 端到端成功链路与重启续跑（记录见 [docs/day2-acceptance.md](./day2-acceptance.md)），Day 3 在隔离测试 schema 下覆盖列表分页、并发重试、处理中删除、迟到写回与删除补偿；真实服务联调记录见 [docs/day3-acceptance.md](./day3-acceptance.md)。CLI 已在运行中的真实服务上完成 `process`、`upload`、`list`、`show` 与 `delete` 联调。
+2026-12-24 在 Python 3.12、PostgreSQL 16 上验证：**95 个离线测试通过，1 个真实模型测试默认跳过**；单独运行 `RUN_REAL_LLM=1` 时真实模型冒烟通过。另用真实模型和真实开发库完成了 Day 2 端到端成功链路与重启续跑（记录见 [docs/day2-acceptance.md](./day2-acceptance.md)），Day 3 在隔离测试 schema 下覆盖列表分页、并发重试、处理中删除、迟到写回与删除补偿；真实服务联调记录见 [docs/day3-acceptance.md](./day3-acceptance.md)。CLI 已在运行中的真实服务上完成 `process`、`upload`、`list`、`show` 与 `delete` 联调。Day 4 已从远端全新克隆，通过 Docker Compose 在空数据卷上完成启动、真实模型成功链路、失败重试、重启持久化与删除验证，并核对仓库权限、提交历史和提交链接，记录见 [docs/day4-acceptance.md](./day4-acceptance.md)。
 
 | 现象 | 排查方法 |
 |---|---|
