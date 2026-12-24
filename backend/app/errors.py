@@ -57,6 +57,18 @@ def install_handlers(app: FastAPI) -> None:
             return await error(request, APIError(400, "INVALID_ID", "任务 ID 必须为 UUID。"))
         if ("path", "recording_id") in locations:
             return await error(request, APIError(400, "INVALID_ID", "录音 ID 必须为 UUID。"))
+        if any(
+            loc and loc[0] == "query" and loc[-1] in {"page", "page_size"}
+            for loc in locations
+        ):
+            return await error(
+                request,
+                APIError(
+                    400,
+                    "INVALID_PAGE",
+                    "分页参数无效：page 需大于等于 1，page_size 需在 1～100 之间。",
+                ),
+            )
         return await error(request, APIError(400, "INVALID_REQUEST", "请求参数有误。"))
 
     @app.exception_handler(HTTPException)

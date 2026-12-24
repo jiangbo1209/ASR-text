@@ -1,8 +1,10 @@
 from uuid import uuid4
 
+import httpx
 import pytest_asyncio
 
 from backend.app.config import Settings
+from backend.app.server import create_app
 from backend.app.services import store
 
 
@@ -18,3 +20,13 @@ async def pool():
     finally:
         await pool.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
         await pool.close()
+
+
+@pytest_asyncio.fixture
+async def client(pool, tmp_path):
+    app = create_app()
+    app.state.pool = pool
+    app.state.audio_dir = tmp_path
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        yield http

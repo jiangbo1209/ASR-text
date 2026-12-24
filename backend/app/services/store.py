@@ -77,6 +77,37 @@ async def get_recording_detail(pool: asyncpg.Pool, recording_id: UUID) -> asyncp
     )
 
 
+async def list_recordings(
+    pool: asyncpg.Pool, *, page: int, page_size: int
+) -> tuple[int, list[asyncpg.Record]]:
+    offset = (page - 1) * page_size
+    async with (
+        pool.acquire() as conn,
+        conn.transaction(isolation="repeatable_read", readonly=True),
+    ):
+        total = await conn.fetchval(
+            "SELECT count(*) FROM recordings WHERE deleting_at IS NULL"
+        )
+        rows = await conn.fetch(
+            """SELECT r.id AS recording_id, r.original_name, r.size_bytes, r.created_at,
+                      latest.task_id, latest.attempt_no, latest.status
+               FROM recordings r
+               JOIN LATERAL (
+                   SELECT t.id AS task_id, t.attempt_no, t.status
+                   FROM tasks t
+                   WHERE t.recording_id = r.id
+                   ORDER BY t.attempt_no DESC, t.id DESC
+                   LIMIT 1
+               ) latest ON true
+               WHERE r.deleting_at IS NULL
+               ORDER BY r.created_at DESC, r.id DESC
+               OFFSET $1 LIMIT $2""",
+            offset,
+            page_size,
+        )
+    return total, rows
+
+
 async def recover_claims(pool: asyncpg.Pool) -> int:
     """单实例启动时释放上一个进程遗留的领取标记，保留已持久化的阶段。"""
     async with pool.acquire() as conn, conn.transaction():

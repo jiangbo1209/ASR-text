@@ -49,3 +49,18 @@ class RecordingDetail(BaseModel):
     latest_task: LatestTask
     transcript: str | None = None
     result: SummaryResult | None = None
+
+
+class RecordingListItem(BaseModel):
+    recording_id: UUID
+    original_name: str
+    size_bytes: int
+    created_at: datetime
+    latest_task: LatestTask
+
+
+class RecordingList(BaseModel):
+    page: int
+    page_size: int
+    total: int
+    items: list[RecordingListItem]
