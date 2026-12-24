@@ -73,7 +73,7 @@ docker run -d --name asr-text-pg -p 127.0.0.1:55432:5432 \
 .venv/bin/python -m uvicorn backend.app.server:app --host 127.0.0.1 --port 8000
 ```
 
-另开终端，在项目根目录执行 `.venv/bin/asr process ./meeting.wav` 即可上传文件、等待处理并打印结果。查看[命令行参数](./reference.md#cli)或[运行测试](./reference.md#tests)。
+另开终端，在项目根目录运行 `./asr`，拖入文件或文件夹后按回车。也可用 `./asr process ./meeting.wav` 处理单个文件。查看[命令行参数](./reference.md#cli)或[运行测试](./reference.md#tests)。
 
 <a id="config"></a>
 ## 环境变量

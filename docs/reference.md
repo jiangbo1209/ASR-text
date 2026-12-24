@@ -7,7 +7,57 @@
 <a id="cli"></a>
 ## 1. CLI 详细说明
 
-激活虚拟环境（`source .venv/bin/activate`）后直接运行 `asr`；未激活时也可用 `.venv/bin/asr` 或 `.venv/bin/python -m backend.app.cli`。CLI 封装 HTTP API，读取本地文件路径并以 `multipart/form-data` 上传给运行中的服务。
+### 交互终端
+
+在存放录音的电脑上运行客户端。API 可以在本机运行，也可以部署到另一台服务器。客户端会读取本地文件并通过 HTTP 上传，容器无需挂载你的个人目录。
+
+```bash
+# 在仓库根目录启动，默认访问 http://127.0.0.1:8000
+./asr
+
+# 连接其他地址，替换为你的 API 根地址
+./asr --base-url https://asr.example.com
+```
+
+macOS / Linux 的 `./asr` 优先使用项目的 `.venv`。如果没有可用的项目环境，首次运行需要 Python 3.10+、venv 和联网安装 HTTPX，依赖存放在项目的 `.venv-cli`。无需在客户端安装模型和数据库。已按[本地开发指南](./setup.md#local)安装完整项目时，激活虚拟环境即可运行 `asr-text` 或 `asr shell`。macOS 系统也有名为 `asr` 的程序，未激活项目环境时请使用带 `./` 的命令。
+
+出现提示后输入一条路径并按回车。支持拖入文件、带空格的路径、相对路径与 `~/`。例如：
+
+```text
+录音路径 › ~/Downloads/项目例会 01.m4a
+  [1/1] 项目例会 01.m4a
+  · 正在上传
+  任务 ID  8f41600d-5f7a-4547-8822-a8efa8c0eeef
+  · 正在转写
+  · 正在生成摘要
+  · 处理完成
+
+  转写原文
+  小林周四前补齐上传测试，周五发布录音接口。
+  一句话摘要
+  周五发布录音接口，发布前完成测试。
+  要点
+  • 录音接口周五发布
+  待办
+  [ ] 小林周四前补齐上传测试
+
+录音路径 ›
+```
+
+输入文件夹会按文件名顺序上传当前层中的 WAV、MP3、M4A、AAC 文件。忽略隐藏文件、符号链接和子目录。空文件、超过 50 MiB 的文件或单条任务失败都不会中断整批。每份录音独立显示结果，请确认目标文件夹中的录音都适合提交给当前服务。转写方式取决于[服务端模型配置](./setup.md#models)。
+
+| 输入 | 操作 |
+|---|---|
+| `/watch` 或 `/watch 任务ID` | 查询并等待已有任务，打印结果，无需重新上传 |
+| `/retry` 或 `/retry 任务ID` | 对失败任务发起一次重试并等待新任务 |
+| Ctrl+C | 处理时停止本地等待和剩余上传，已提交的任务仍在服务端运行 |
+| `/help`、`/quit` | 查看帮助、退出终端。退出客户端不会停止服务 |
+
+省略 ID 时使用本次会话最近操作的任务。批量处理中要重试较早的文件，请指定其任务 ID。每个任务默认每秒查询一次，最多等待 30 分钟，可用 `./asr --wait-timeout 3600` 调整。使用 `ASR_BASE_URL` 可设置默认服务地址。
+
+### 单次命令与脚本
+
+下面的 `asr` 指已激活虚拟环境中的项目命令。也可替换为仓库根目录的 `./asr`。
 
 ```bash
 # 上传并等待完成，输出转写、摘要、要点和待办（进度输出到 stderr）
@@ -15,13 +65,13 @@ asr process ./meeting.wav
 
 # 仅上传并返回 ID
 asr upload ./meeting.wav
-asr task <task_id> --watch
-asr show <recording_id>
+asr task "<task_id>" --watch
+asr show "<recording_id>"
 
 # 指定服务地址与 JSON 输出，便于脚本集成
 ASR_BASE_URL=http://127.0.0.1:8000 asr process ./meeting.wav --json
 asr list --page 1 --page-size 10 --json
-asr retry <task_id> --wait
+asr retry "<task_id>" --wait
 ```
 
 | 子命令 | 作用 |
@@ -35,7 +85,7 @@ asr retry <task_id> --wait
 | `delete RECORDING_ID` | 删除录音、音频文件及全部关联任务 |
 
 - 通用参数：`--base-url`（默认读取环境变量 `ASR_BASE_URL`，未设置时为 `http://127.0.0.1:8000`）、`--timeout`（单次 HTTP 请求超时秒数，默认 30）、`--json`（向 stdout 输出机器可读 JSON；进度与错误仍写到 stderr）。
-- 等待参数：`--poll-interval`（默认 1 秒）、`--wait-timeout`（默认 180 秒，等待超时返回退出码 1，并提示可用 `asr task <task_id> --watch` 继续查看）。
+- 等待参数：`--poll-interval`（默认 1 秒）、`--wait-timeout`（默认 180 秒，等待超时返回退出码 1，并提示可用 `asr task "<task_id>" --watch` 继续查看）。
 - 退出码：成功返回 0；HTTP/网络失败、参数错误、等待超时或任务失败返回 1，并在 stderr 给出中文原因或重试建议。
 - HTTP 客户端不读取 shell 代理环境变量；服务连接失败时提示确认服务已启动或通过 `--base-url` / `ASR_BASE_URL` 指定地址。
 
@@ -389,11 +439,11 @@ RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
 | [test_recordings_list.py](../tests/test_recordings_list.py) | 列表稳定排序、相同创建时间按 ID 倒序、分页与越界页、总数与分页一致性、最新任务选择、多次重试不增加条目、删除中录音隐藏、默认分页与非法参数 |
 | [test_retry.py](../tests/test_retry.py) | 失败重试返回 202 并保留旧任务失败原因、列表与详情切换到新任务、四种非失败状态 409、不存在或删除中 404/非法 ID 400、源文件缺失 409、旧失败任务指向已有后继、最新失败任务可继续生成后继、并发重试只产生一条后继 |
 | [test_delete.py](../tests/test_delete.py) | 含多次重试的录音删除后文件/录音/全部任务消失、五种任务状态均可删除、摘要中删除后迟到 LLM 响应不写回、文件删除失败保留标记可重试、数据库不可用保留标记可重试、启动补偿清理失败继续与再次清理成功 |
-| [test_cli.py](../tests/test_cli.py) | CLI multipart 路径上传与 JSON 输出、`process` 轮询与终态结果、失败任务退出码与重试提示、retry 409 与 `--wait`、list/show/task/delete、API 错误结构、缺文件与网络错误、base URL 解析 |
+| [test_cli.py](../tests/test_cli.py) | 交互式路径、目录批处理、重试与中断恢复、CLI multipart 路径上传与 JSON 输出、`process` 轮询与终态结果、失败任务退出码与重试提示、retry 409 与 `--wait`、list/show/task/delete、API 错误结构、缺文件与网络错误、base URL 解析 |
 | [test_real_llm.py](../tests/test_real_llm.py) | 真实模型冒烟：语义包含周五发布、小林带期限、小周不虚构期限、暂不做前端不进入待办 |
 | [test_real_asr.py](../tests/test_real_asr.py) | 真实 faster-whisper 冒烟：`RUN_REAL_ASR=1` 且指定 `ASR_TEST_AUDIO` 时真实转写非空文本 |
 
-2026-12-24 在 Python 3.12、PostgreSQL 16 上验证：**106 个离线测试通过，2 个真实后端测试默认跳过**；显式运行 `RUN_REAL_LLM=1` 和 `RUN_REAL_ASR=1` 均通过。另用真实模型和真实开发库完成了 Day 2 端到端成功链路与重启续跑（记录见 [docs/day2-acceptance.md](./day2-acceptance.md)），Day 3 在隔离测试 schema 下覆盖列表分页、并发重试、处理中删除、迟到写回与删除补偿；真实服务联调记录见 [docs/day3-acceptance.md](./day3-acceptance.md)。CLI 已在运行中的真实服务上完成 `process`、`upload`、`list`、`show` 与 `delete` 联调。Day 4 已从远端全新克隆，通过 Docker Compose 在空数据卷上完成启动、真实模型成功链路、失败重试、重启持久化与删除验证，并核对仓库权限、提交历史和提交链接，记录见 [docs/day4-acceptance.md](./day4-acceptance.md)。真实 faster-whisper 转写与真实 LLM 摘要的端到端联调见 [docs/asr-acceptance.md](./asr-acceptance.md)。
+交互终端加入后，在 Python 3.12、PostgreSQL 16 上回归，**111 个测试通过，2 个真实后端测试默认跳过**。终端单文件和文件夹上传使用真实 HTTP 接口、隔离数据库及模拟转写和摘要响应验证。此前显式运行 `RUN_REAL_LLM=1` 和 `RUN_REAL_ASR=1` 均通过。另用真实模型和真实开发库完成了 Day 2 端到端成功链路与重启续跑（记录见 [docs/day2-acceptance.md](./day2-acceptance.md)），Day 3 在隔离测试 schema 下覆盖列表分页、并发重试、处理中删除、迟到写回与删除补偿；真实服务联调记录见 [docs/day3-acceptance.md](./day3-acceptance.md)。CLI 已在运行中的真实服务上完成 `process`、`upload`、`list`、`show` 与 `delete` 联调。Day 4 已从远端全新克隆，通过 Docker Compose 在空数据卷上完成启动、真实模型成功链路、失败重试、重启持久化与删除验证，并核对仓库权限、提交历史和提交链接，记录见 [docs/day4-acceptance.md](./day4-acceptance.md)。真实 faster-whisper 转写与真实 LLM 摘要的端到端联调见 [docs/asr-acceptance.md](./asr-acceptance.md)。
 
 | 现象 | 排查方法 |
 |---|---|

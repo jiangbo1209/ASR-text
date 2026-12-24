@@ -13,9 +13,13 @@ API_BIND=127.0.0.1 \
 docker compose up -d --build
 ```
 
-1. **上传录音**　打开 [Swagger UI](http://127.0.0.1:8000/docs)，或在 VS Code REST Client 中执行 [requests.http](./requests.http) 的第 1 条请求。
-2. **查询进度**　用返回的 `task_id` 查询任务，或重复执行第 2 条请求。
-3. **读取纪要**　任务进入 `done` 后，用 `recording_id` 获取原文和摘要，或执行第 4 条请求。
+**交互终端**　服务启动后，在录音所在的电脑上，从仓库根目录运行以下命令。拖入录音文件或文件夹，按回车即可查看进度、原文和纪要。处理完成后可继续输入，`/quit` 退出。
+
+```bash
+./asr
+```
+
+**HTTP 调试**　打开 [Swagger UI](http://127.0.0.1:8000/docs)，或在 VS Code REST Client 中依次执行 [requests.http](./requests.http) 的第 1～4 条请求。用 `task_id` 查询进度，完成后用 `recording_id` 读取结果。
 
 > 默认使用模拟转写，返回固定文本。要识别自己的录音，请[启用 faster-whisper](./docs/setup.md#models)。未配置摘要密钥时，仍可测试上传、查询和失败重试。
 
