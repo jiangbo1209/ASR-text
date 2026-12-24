@@ -1,0 +1,29 @@
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel
+
+TaskStatus = Literal["pending", "transcribing", "summarizing", "done", "failed"]
+
+
+class UploadResult(BaseModel):
+    recording_id: UUID
+    task_id: UUID
+    status: Literal["pending"] = "pending"
+
+
+class TaskError(BaseModel):
+    stage: str
+    code: str
+    message: str
+
+
+class TaskInfo(BaseModel):
+    task_id: UUID
+    recording_id: UUID
+    attempt_no: int
+    status: TaskStatus
+    error: TaskError | None = None
+    created_at: datetime
+    updated_at: datetime

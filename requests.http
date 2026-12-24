@@ -1,0 +1,34 @@
+# VS Code REST Client：依次运行上传、查询。演示正文仅为校验接口的非空字节。
+@baseUrl = http://127.0.0.1:8000
+
+### 1. 创建录音和任务，预期 202
+# @name upload
+POST {{baseUrl}}/v1/recordings
+Content-Type: multipart/form-data; boundary=AsrBoundary
+
+--AsrBoundary
+Content-Disposition: form-data; name="file"; filename="meeting.wav"
+Content-Type: audio/wav
+
+upload-test-payload
+--AsrBoundary--
+
+### 2. 查询上一次上传生成的任务，Day 1 预期为 pending
+GET {{baseUrl}}/v1/tasks/{{upload.response.body.$.task_id}}
+
+### 3. 非法扩展名，预期 400 INVALID_EXTENSION
+POST {{baseUrl}}/v1/recordings
+Content-Type: multipart/form-data; boundary=AsrBoundary
+
+--AsrBoundary
+Content-Disposition: form-data; name="file"; filename="meeting.wav.exe"
+Content-Type: application/octet-stream
+
+invalid-extension
+--AsrBoundary--
+
+### 4. 不存在的任务，预期 404 TASK_NOT_FOUND
+GET {{baseUrl}}/v1/tasks/00000000-0000-0000-0000-000000000000
+
+### 5. 非法 ID，预期 400 INVALID_ID
+GET {{baseUrl}}/v1/tasks/invalid
