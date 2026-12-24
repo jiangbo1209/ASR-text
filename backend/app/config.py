@@ -18,3 +18,15 @@ class Settings(BaseSettings):
     audio_dir: Path = ROOT / "data" / "audio"
     worker_concurrency: int = Field(default=1, ge=1, le=32)
     worker_poll_seconds: float = Field(default=0.5, gt=0, le=60)
+    llm_base_url: str = ""
+    llm_model: str = ""
+    llm_api_key: SecretStr = SecretStr("")
+    llm_timeout_seconds: float = Field(default=30, gt=0, le=600)
+
+    @property
+    def llm_configured(self) -> bool:
+        return bool(
+            self.llm_base_url.strip()
+            and self.llm_model.strip()
+            and self.llm_api_key.get_secret_value().strip()
+        )

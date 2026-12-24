@@ -8,6 +8,7 @@ import asyncpg
 
 from backend.app.services import storage, store
 from backend.app.services.asr import ASRError, MockASR
+from backend.app.services.llm import LLMError
 
 log = logging.getLogger("uvicorn.error")
 
@@ -138,8 +139,15 @@ class WorkerPool:
                 raise TaskFailure("SOURCE_FILE_MISSING", "源音频文件不存在，请重新上传。")
             if stage == "transcribing":
                 transcript = await self._transcribe(claimed, path)
-                if transcript is not None:
-                    log.info("event=task_awaiting_summary %s status=summarizing", fields)
+                if transcript is None:
+                    return
+                stage = "summarizing"
+                await self._summarize(claimed, transcript, started)
+            elif stage == "summarizing":
+                transcript = claimed["transcript"]
+                if transcript is None or not transcript.strip():
+                    raise TaskFailure("TRANSCRIPT_MISSING", "缺少已保存的转写文本，可重试。")
+                await self._summarize(claimed, transcript, started)
             else:
                 raise TaskFailure("INTERNAL_ERROR", "任务阶段暂时无法处理。")
         except asyncio.CancelledError:
@@ -194,6 +202,59 @@ class WorkerPool:
             duration_ms,
         )
         return transcript
+
+    async def _summarize(
+        self, claimed: asyncpg.Record, transcript: str, started: float
+    ) -> None:
+        fields = _task_fields(claimed)
+        if self.llm is None:
+            raise TaskFailure(
+                "LLM_NOT_CONFIGURED",
+                "未配置摘要模型，请设置 LLM_BASE_URL、LLM_MODEL 和 LLM_API_KEY。",
+            )
+        stage_started = time.perf_counter()
+        log.info(
+            "event=llm_request_started %s model=%s transcript_chars=%d",
+            fields,
+            getattr(self.llm, "model", "unknown"),
+            len(transcript),
+        )
+        try:
+            result = await self.llm.summarize(transcript)
+        except LLMError as exc:
+            duration_ms = int((time.perf_counter() - stage_started) * 1000)
+            log.warning(
+                "event=llm_request_failed %s model=%s code=%s http_status=%s duration_ms=%d",
+                fields,
+                getattr(self.llm, "model", "unknown"),
+                exc.code,
+                exc.http_status,
+                duration_ms,
+            )
+            raise TaskFailure(exc.code, exc.message) from exc
+        duration_ms = int((time.perf_counter() - stage_started) * 1000)
+        log.info(
+            "event=llm_request_succeeded %s model=%s duration_ms=%d",
+            fields,
+            getattr(self.llm, "model", "unknown"),
+            duration_ms,
+        )
+        updated = await self._write(
+            claimed["task_id"],
+            store.mark_done,
+            self.pool,
+            claimed["recording_id"],
+            claimed["task_id"],
+            claimed["claim_id"],
+            result,
+        )
+        if not updated:
+            log.warning("event=stale_write_discarded %s stage=summarizing", fields)
+            return
+        total_ms = int((time.perf_counter() - started) * 1000)
+        log.info(
+            "event=task_done %s status=done duration_ms=%d", fields, total_ms
+        )
 
     async def _mark_failed(
         self,

@@ -1,3 +1,4 @@
+import json
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -78,7 +79,7 @@ async def claim_task(pool: asyncpg.Pool) -> asyncpg.Record | None:
                SELECT t.id, t.status AS old_status
                FROM tasks t JOIN recordings r ON r.id = t.recording_id
                WHERE t.claim_id IS NULL
-                 AND t.status IN ('pending', 'transcribing')
+                 AND t.status IN ('pending', 'transcribing', 'summarizing')
                  AND r.deleting_at IS NULL
                ORDER BY t.created_at, t.id
                FOR UPDATE OF t SKIP LOCKED
@@ -128,6 +129,34 @@ async def mark_summarizing(
             recording_id,
             claim_id,
             transcript,
+        )
+        return status == "UPDATE 1"
+
+
+async def mark_done(
+    pool: asyncpg.Pool,
+    recording_id: UUID,
+    task_id: UUID,
+    claim_id: UUID,
+    summary: dict,
+) -> bool:
+    async with pool.acquire() as conn, conn.transaction():
+        locked = await conn.fetchval(
+            "SELECT id FROM recordings WHERE id = $1 AND deleting_at IS NULL FOR SHARE",
+            recording_id,
+        )
+        if locked is None:
+            return False
+        status = await conn.execute(
+            """UPDATE tasks
+               SET status = 'done', summary_json = $4::jsonb, finished_at = now(),
+                   updated_at = now(), claim_id = NULL
+               WHERE id = $1 AND recording_id = $2 AND claim_id = $3
+                 AND status = 'summarizing'""",
+            task_id,
+            recording_id,
+            claim_id,
+            json.dumps(summary, ensure_ascii=False),
         )
         return status == "UPDATE 1"
 
