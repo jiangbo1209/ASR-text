@@ -11,7 +11,27 @@
 
 开发环境：Python 3.12、PostgreSQL 16。以下命令在仓库根目录执行。
 
-**已有 `.venv`、数据库和 `.env`：**
+### 方式 A：Docker Compose（首次启动推荐）
+
+需要已启动的 Docker。复制配置模板并填写 `POSTGRES_PASSWORD`（必填），要生成摘要时再填写 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`：
+
+```bash
+cp .env.example .env
+docker compose up --build -d
+```
+
+容器会启动 PostgreSQL 16 和 API，自动创建数据库表，API 默认监听 `http://127.0.0.1:8000`。Compose 会自动把容器内数据库地址设为 `db:5432`，无需修改 `.env` 里的 `DB_HOST`、`DB_PORT`；音频保存在 `/data/audio` 卷，数据库保存在 `pgdata` 卷。常用命令：
+
+```bash
+docker compose ps
+docker compose logs -f api
+docker compose down      # 停止并保留数据卷
+docker compose down -v   # 停止并删除数据库与音频数据
+```
+
+若 `8000` 端口被占用，可用 `API_PORT=18000 docker compose up --build -d` 启动。详细说明见 [详细参考 · Docker Compose](./docs/reference.md#docker)。
+
+### 方式 B：已有 `.venv`、数据库和 `.env`
 
 ```bash
 .venv/bin/python -m uvicorn backend.app.server:app --host 127.0.0.1 --port 8000
@@ -19,27 +39,28 @@
 
 看到 `Application startup complete` 后，打开 [Swagger UI](http://127.0.0.1:8000/docs) 或直接使用 CLI / API。按 Ctrl+C 停止；下次启动会继续使用原数据库和音频目录，尚未结束的任务会继续处理。
 
-**首次启动：**
+### 方式 C：首次本地启动（不使用 Compose）
 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -e '.[dev]'
 cp .env.example .env
 
-# 示例：用 Docker 启动 PostgreSQL（也可复用已有 PostgreSQL）；请在 .env 填入相同密码
+# 示例：用 Docker 启动本地 PostgreSQL（也可复用已有 PostgreSQL）；请在 .env 填入相同密码
 docker run -d --name asr-text-pg -p 127.0.0.1:55432:5432 \
   -e POSTGRES_DB=asr_text -e POSTGRES_USER=asr_app -e POSTGRES_PASSWORD=your-password \
   -v asr-text-pgdata:/var/lib/postgresql/data postgres:16
 ```
 
-编辑 `.env` 填写数据库连接和模型配置，然后执行上面的启动命令。应用会自动创建音频目录，并按 [sql/001_init.sql](./sql/001_init.sql) 建表，无需手动初始化。
+编辑 `.env` 填写数据库连接和模型配置，然后按方式 B 启动 API。应用会自动创建音频目录，并按 [sql/001_init.sql](./sql/001_init.sql) 建表，无需手动初始化。
 
 常用配置项（完整模板见 [.env.example](./.env.example)）：
 
 | 配置项 | 说明 |
 |---|---|
-| `DB_HOST`、`DB_PORT`、`POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD` | PostgreSQL 连接信息，默认端口 `55432` |
-| `AUDIO_DIR` | 音频保存目录，默认 `./data/audio` |
+| `POSTGRES_PASSWORD` | 必填，数据库密码；Docker Compose 启动前必须填写 |
+| `DB_HOST`、`DB_PORT`、`POSTGRES_DB`、`POSTGRES_USER` | PostgreSQL 连接信息，本地默认端口 `55432`；Compose 中自动使用 `db:5432` |
+| `AUDIO_DIR` | 音频保存目录，默认 `./data/audio`；Compose 中固定为 `/data/audio` |
 | `WORKER_CONCURRENCY` | 后台消费者协程数，默认 `1`；单实例部署不要启动多个 API 进程共用同一数据库 |
 | `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` | OpenAI 兼容摘要模型；未填写时上传和查询仍可用，任务会在摘要阶段以 `LLM_NOT_CONFIGURED` 失败 |
 | `LLM_TIMEOUT_SECONDS` | 摘要请求总超时秒数，默认 `30` |

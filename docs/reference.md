@@ -281,8 +281,27 @@ ORDER BY t.created_at DESC, t.id DESC
 LIMIT 5;
 ```
 
+<a id="docker"></a>
+## 6. Docker Compose 部署
+
+根目录的 [Dockerfile](../Dockerfile) 基于 `python:3.12-slim`，以非 root 用户运行 API 并暴露 `8000` 端口；[compose.yaml](../compose.yaml) 启动 `db`（PostgreSQL 16）和 `api` 两个服务，项目名为 `asr-text`。
+
+- **配置**：Compose 自动读取根目录 `.env` 做变量替换，不把 `.env` 打进镜像（[.dockerignore](../.dockerignore) 已排除 `.env`、`.git`、`data` 等）。`POSTGRES_PASSWORD` 必填，为空时 `docker compose` 会直接报错退出；`LLM_*` 缺失时 API 仍可启动，任务会在摘要阶段以 `LLM_NOT_CONFIGURED` 失败。
+- **数据库连接**：API 容器内使用 `DB_HOST=db`、`DB_PORT=5432`，与 `.env` 中供本地启动使用的 `127.0.0.1:55432` 不冲突；数据库服务不向宿主机暴露端口。
+- **持久化**：`pgdata` 卷挂载到 PostgreSQL 数据目录，`audio` 卷挂载到 API 的 `/data/audio`。`docker compose down` 保留数据，重启或重建 API 容器后录音、任务与音频仍在；`docker compose down -v` 会同时删除两个卷。
+- **启动顺序与健康检查**：`api` 等待 `db` 的 `pg_isready` 健康检查通过后启动；API 健康检查访问 `/openapi.json`。启动日志可看到自动建表、恢复领取与 `workers_started`。
+- **端口**：默认仅绑定 `127.0.0.1:8000`，可用 `API_PORT=18000` 覆盖宿主机端口。
+
+```bash
+cp .env.example .env       # 填写 POSTGRES_PASSWORD，以及可选的 LLM_* 配置
+docker compose up --build -d
+docker compose ps
+curl -fsS http://127.0.0.1:8000/openapi.json >/dev/null
+docker compose logs -f api
+```
+
 <a id="tests"></a>
-## 5. 测试与排错
+## 7. 测试与排错
 
 在仓库根目录运行。离线测试需要连接开发库，数据库角色需有在该库中创建 schema 的权限。每个用例使用随机命名的独立 schema，执行后清理；文件测试使用临时目录。真实模型测试默认跳过，只有显式设置 `RUN_REAL_LLM=1` 才发起真实请求。
 
