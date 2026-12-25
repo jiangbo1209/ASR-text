@@ -1,34 +1,44 @@
 # ASR-text · 录音转写与智能摘要
 
-把会议录音转成原文、摘要、要点和待办。支持 WAV、MP3、M4A、AAC，单个文件最大 50 MiB。
+上传一段录音，异步获取原文、摘要、要点和待办。支持 WAV、MP3、M4A、AAC，单个文件最大 50 MiB。
 
-![会议录音处理示例：从转写原文中提取周五发布录音接口的决定，以及小林补测试、小周更新部署说明两项待办](./docs/assets/recording-flow.svg)
+![例会录音经转写后生成发布决定和两条待办事项](./docs/assets/recording-flow.svg)
 
-## 快速开始
+## 用 Docker Compose 启动
 
-首次使用时，将 [`.env.example`](./.env.example) 复制为 `.env`，按指南[配置摘要模型](./docs/setup.md#models)。在仓库根目录运行以下命令。
-
-```bash
-API_BIND=127.0.0.1 \
-docker compose up -d --build
-```
-
-**交互终端**　服务启动后，在录音所在的电脑上，从仓库根目录运行以下命令。拖入录音文件或文件夹，按回车即可查看进度、原文和纪要。处理完成后可继续输入，`/quit` 退出。
+在仓库根目录按顺序执行。首次使用时先复制[配置模板](./.env.example)，再填写摘要模型参数。已有的 `.env` 会保留。
 
 ```bash
-./asr
+test -f .env || cp .env.example .env
+# 在 .env 填写 LLM_BASE_URL、LLM_MODEL 和 LLM_API_KEY
+docker compose up -d --build --wait
 ```
 
-**HTTP 调试**　打开 [Swagger UI](http://127.0.0.1:8000/docs)，或在 VS Code REST Client 中依次执行 [requests.http](./requests.http) 的第 1～4 条请求。用 `task_id` 查询进度，完成后用 `recording_id` 读取结果。
+默认用 **Mock 转写**，等待 5～15 秒，约 20% 的任务会模拟失败。摘要调用真实模型，未配置密钥时会在摘要阶段返回 `LLM_NOT_CONFIGURED`。要识别自己的录音，请先[配置阿里云百炼或 Whisper](./docs/setup.md#models)。
 
-> 默认使用模拟转写，返回固定文本。要识别自己的录音，可[选择本地 Whisper 或阿里云百炼](./docs/setup.md#models)。未配置摘要密钥时，仍可测试上传、查询和失败重试。
+- **试用接口**　打开 [Swagger UI](http://127.0.0.1:8000/docs)，或用 VS Code REST Client 打开 [requests.http](./requests.http)。按第 1～4 条上传、轮询、列出录音并查看结果。内置测试字节仅适用于 Mock。
+- **批量处理**　在录音所在电脑运行 `./asr`，拖入文件或文件夹即可。也可[直接用 Docker 运行终端](./docs/setup.md#cli)，无需安装 Python。
 
-## 服务如何处理录音
+## 一份录音如何变成纪要
 
-FastAPI 将音频保存到本地，PostgreSQL 的 `recordings` 表保存文件信息，`tasks` 表保留每次处理记录。后台协程直接读取待处理记录，无需额外的队列服务。
+```mermaid
+flowchart LR
+    C[客户端] -->|上传录音| A[FastAPI]
+    A -->|保存文件| F[(音频卷)]
+    A -->|创建录音和任务| D[(PostgreSQL)]
+    A -->|202 · 返回两个 ID| C
+    D -->|领取任务| W[asyncio 后台协程]
+    F --> W
+    W --> T[转写] --> L[真实 LLM 摘要]
+    L -->|保存结果| D
+```
 
-单实例重启后，排队任务按序处理，转写中断会重新转写，摘要中断则复用已保存的原文。失败任务可手动重试，重复上传会创建新录音。
+[两张表](./sql/001_init.sql)通过 `tasks.recording_id` 关联，一份录音可以有多次处理记录。`recordings` 保存文件名、存储路径和大小，`tasks` 保存每次处理的阶段、原文、摘要和错误。失败后手动重试会保留旧任务，重复重试同一任务返回 409 和已有的新任务 ID。
 
-**使用指南**　[部署与配置](./docs/setup.md) · [命令行](./docs/reference.md#cli) · [接口与错误码](./docs/reference.md#api) · [测试与排错](./docs/reference.md#tests)
+**为什么用数据库排队？** 录音和首个任务能在同一事务中写入，部署只需 API 和 PostgreSQL。模型调用主要耗时在等待响应，用固定数量的 asyncio 协程即可限制并发。轮询会带来短暂延迟。
 
-**技术设计**　[架构与取舍](./docs/architecture.md) · [表结构](./docs/reference.md#schema) · [重启恢复](./docs/architecture.md#recovery) · [已知限制](./docs/architecture.md#limits)
+**服务重启后**，排队任务继续等待，转写中断会重新转写，摘要中断则复用已保存的原文。已发出的模型请求可能重复计费。
+
+**已知限制**　仅支持单实例恢复。重复上传会创建新任务，暂未提供自动退避重试、流式摘要和鉴权。请限制服务访问范围。
+
+[部署与配置](./docs/setup.md) · [接口与错误码](./docs/reference.md#api) · [架构与取舍](./docs/architecture.md) · [验收与测试](./docs/acceptance.md)
