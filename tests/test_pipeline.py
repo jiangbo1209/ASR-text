@@ -143,6 +143,28 @@ async def test_worker_completes_task_with_transcript_and_summary(client, pool, t
         await workers.stop(timeout=1)
 
 
+async def test_worker_concurrency_keeps_extra_task_pending(client, pool, tmp_path):
+    asr = BlockingASR()
+    llm = FakeLLM([VALID_SUMMARY] * 3)
+    async with WorkerPool(
+        pool=pool, audio_dir=tmp_path, asr=asr, llm=llm, concurrency=2, poll_seconds=0.01
+    ):
+        try:
+            first = UUID((await upload(client))["task_id"])
+            second = UUID((await upload(client))["task_id"])
+            for task_id in (first, second):
+                await wait_for_status(pool, task_id, "transcribing")
+            third = UUID((await upload(client))["task_id"])
+            queued = await pool.fetchrow("SELECT status, claim_id FROM tasks WHERE id=$1", third)
+            assert queued["status"] == "pending" and queued["claim_id"] is None
+            assert await pool.fetchval("SELECT count(*) FROM tasks WHERE claim_id IS NOT NULL") == 2
+        finally:
+            asr.release.set()
+        for task_id in (first, second, third):
+            await wait_for_status(pool, task_id, "done")
+        assert llm.calls == [DEFAULT_TRANSCRIPT] * 3
+
+
 async def test_upload_response_not_blocked_by_slow_asr(client, pool, tmp_path):
     asr = BlockingASR()
     llm = FakeLLM([VALID_SUMMARY])
