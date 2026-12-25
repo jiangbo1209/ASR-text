@@ -2,6 +2,7 @@ import json
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
 
 from backend.app.errors import APIError
 from backend.app.models.schemas import (
@@ -14,6 +15,7 @@ from backend.app.models.schemas import (
 )
 from backend.app.services import store
 from backend.app.services.recordings import delete_recording, upload
+from backend.app.services.summary_stream import summary_events
 
 router = APIRouter(prefix="/recordings", tags=["录音"])
 
@@ -53,9 +55,8 @@ async def list_recordings(
 @router.delete("/{recording_id}", status_code=204)
 async def remove_recording(recording_id: UUID, request: Request) -> Response:
     state = request.app.state
-    await delete_recording(
-        state.pool, state.audio_dir, recording_id, request.state.request_id
-    )
+    await delete_recording(state.pool, state.audio_dir, recording_id, request.state.request_id)
+    state.streams.deleted(recording_id)
     return Response(status_code=204)
 
 
@@ -84,4 +85,23 @@ async def get_recording(recording_id: UUID, request: Request) -> RecordingDetail
         ),
         transcript=transcript,
         result=result,
+    )
+
+
+@router.get(
+    "/{recording_id}/summary/stream",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
+    summary="订阅录音最新任务的摘要生成过程",
+)
+async def stream_summary(recording_id: UUID, request: Request) -> StreamingResponse:
+    state = request.app.state
+    row = await store.summary_state(state.pool, recording_id)
+    if row is None:
+        raise APIError(404, "RECORDING_NOT_FOUND", "录音不存在。")
+    feed = state.streams.get(row["task_id"], recording_id)
+    return StreamingResponse(
+        summary_events(state.pool, row, feed),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
     )

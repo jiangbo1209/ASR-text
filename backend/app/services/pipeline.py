@@ -9,6 +9,7 @@ import asyncpg
 from backend.app.services import storage, store
 from backend.app.services.asr import ASRBackend, ASRError, MockASR
 from backend.app.services.llm import LLMError
+from backend.app.services.summary_stream import SummaryFeed, SummaryStreams
 
 log = logging.getLogger("uvicorn.error")
 
@@ -39,6 +40,7 @@ class WorkerPool:
         audio_dir: Path,
         asr: ASRBackend | None = None,
         llm: Any | None = None,
+        streams: SummaryStreams | None = None,
         concurrency: int = 1,
         poll_seconds: float = 0.5,
     ):
@@ -46,6 +48,7 @@ class WorkerPool:
         self.audio_dir = audio_dir.resolve()
         self.asr = asr or MockASR()
         self.llm = llm
+        self.streams = streams
         self.concurrency = concurrency
         self.poll_seconds = poll_seconds
         self._stopping = asyncio.Event()
@@ -126,6 +129,10 @@ class WorkerPool:
         fields = _task_fields(claimed)
         started = time.perf_counter()
         stage = claimed["status"]
+        feed = None
+        if self.streams is not None:
+            feed = self.streams.get(claimed["task_id"], claimed["recording_id"])
+            feed.refresh()
         log.info(
             "event=task_claimed %s from=%s to=%s claim_id=%s",
             fields,
@@ -142,12 +149,12 @@ class WorkerPool:
                 if transcript is None:
                     return
                 stage = "summarizing"
-                await self._summarize(claimed, transcript, started)
+                await self._summarize(claimed, transcript, started, feed)
             elif stage == "summarizing":
                 transcript = claimed["transcript"]
                 if transcript is None or not transcript.strip():
                     raise TaskFailure("TRANSCRIPT_MISSING", "缺少已保存的转写文本，可重试。")
-                await self._summarize(claimed, transcript, started)
+                await self._summarize(claimed, transcript, started, feed)
             else:
                 raise TaskFailure("INTERNAL_ERROR", "任务阶段暂时无法处理。")
         except asyncio.CancelledError:
@@ -164,6 +171,9 @@ class WorkerPool:
                 "处理过程中发生内部错误，可重试。",
                 started,
             )
+        finally:
+            if feed is not None:
+                feed.refresh()
 
     async def _transcribe(self, claimed: asyncpg.Record, path: Path) -> str | None:
         fields = _task_fields(claimed)
@@ -204,7 +214,7 @@ class WorkerPool:
         return transcript
 
     async def _summarize(
-        self, claimed: asyncpg.Record, transcript: str, started: float
+        self, claimed: asyncpg.Record, transcript: str, started: float, feed: SummaryFeed | None
     ) -> None:
         fields = _task_fields(claimed)
         if self.llm is None:
@@ -220,7 +230,11 @@ class WorkerPool:
             len(transcript),
         )
         try:
-            result = await self.llm.summarize(transcript)
+            if feed is None:
+                result = await self.llm.summarize(transcript)
+            else:
+                feed.refresh()
+                result = await self.llm.summarize(transcript, on_delta=feed.append)
         except LLMError as exc:
             duration_ms = int((time.perf_counter() - stage_started) * 1000)
             log.warning(

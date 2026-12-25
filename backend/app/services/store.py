@@ -340,3 +340,18 @@ async def mark_failed(
             message,
         )
         return status == "UPDATE 1"
+
+
+async def summary_state(
+    pool: asyncpg.Pool, recording_id: UUID, task_id: UUID | None = None
+) -> asyncpg.Record | None:
+    """首次选择最新任务，后续固定该次尝试，避免重试时拼接两次输出。"""
+    return await pool.fetchrow(
+        """SELECT t.id AS task_id, t.status, t.summary_json,
+                  t.failed_stage, t.error_code, t.error_message
+           FROM tasks t JOIN recordings r ON r.id = t.recording_id
+           WHERE r.id = $1 AND r.deleting_at IS NULL AND ($2::uuid IS NULL OR t.id = $2)
+           ORDER BY t.attempt_no DESC LIMIT 1""",
+        recording_id,
+        task_id,
+    )

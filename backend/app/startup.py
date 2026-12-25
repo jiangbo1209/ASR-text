@@ -73,6 +73,7 @@ async def lifespan(app: FastAPI):
             audio_dir=audio_dir,
             asr=asr,
             llm=llm,
+            streams=app.state.streams,
             concurrency=settings.worker_concurrency,
             poll_seconds=settings.worker_poll_seconds,
         )
