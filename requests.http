@@ -1,6 +1,7 @@
 # ASR-text | VS Code + REST Client (humao.rest-client)
 # 按需修改服务地址，逐条点击 Send Request。请勿一次性执行全部请求。
 # 上传成功后，后续请求从 upload 的响应自动读取录音 ID 和任务 ID。
+# 需要流式摘要时，执行第 1 条后立即执行第 23 条，务必在删除录音前订阅。
 # 1 → 2（轮询）→ 3 → 4。若任务成功，跳到 8 或保留数据；失败时可执行 5～7。
 # 默认 Mock 可直接使用下方测试字节。真实 ASR 请将第 1 条的 upload-test-payload
 # 整行换成 < ./meeting.wav 并将可用音频放在此文件旁，filename 后缀也要匹配。
@@ -98,3 +99,7 @@ Content-Disposition: form-data; name="note"
 
 missing-file
 --AsrBoundary--
+
+### 23. 实时摘要。第 1 条上传后立即执行，已完成时仅返回 done。若客户端缓冲，请用文档中的 curl -N。
+GET {{baseUrl}}/v1/recordings/{{upload.response.body.$.recording_id}}/summary/stream
+Accept: text/event-stream

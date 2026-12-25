@@ -55,7 +55,7 @@ macOS / Linux 的 `./asr` 优先使用项目的 `.venv`。如果没有可用的�
 | Ctrl+C | 处理时停止本地等待和剩余上传，已提交的任务仍在服务端运行 |
 | `/help`、`/quit` | 查看帮助、退出终端。退出客户端不会停止服务 |
 
-省略 ID 时使用本次会话最近操作的任务。批量处理中要重试较早的文件，请指定其任务 ID。每个任务默认每秒查询一次，最多等待 30 分钟，可用 `./asr --wait-timeout 3600` 调整。使用 `ASR_BASE_URL` 可设置默认服务地址。
+省略 ID 时使用本次会话最近操作的任务。批量处理中要重试较早的文件，请指定其任务 ID。交互终端自动订阅摘要流，连接中断时默认每秒查询一次，最多等待 30 分钟，可用 `./asr --wait-timeout 3600` 调整。使用 `ASR_BASE_URL` 可设置默认服务地址。
 
 ### 单次命令与脚本
 
@@ -97,7 +97,7 @@ asr retry "<task_id>" --wait
 <a id="debug"></a>
 ### 调试文件
 
-打开仓库根目录的 [requests.http](../requests.http)。文件包含 **22 条请求**，覆盖 6 个业务接口。安装 VS Code 扩展 REST Client（`humao.rest-client`），启动服务后按需修改文件顶部的 `@baseUrl`，在每条请求上方点击 **Send Request**。
+打开仓库根目录的 [requests.http](../requests.http)。文件包含 **23 条请求**，覆盖 7 个业务接口。安装 VS Code 扩展 REST Client（`humao.rest-client`），启动服务后按需修改文件顶部的 `@baseUrl`，在每条请求上方点击 **Send Request**。
 
 | 请求编号 | 操作 | 核对结果 |
 |---|---|---|
@@ -105,6 +105,7 @@ asr retry "<task_id>" --wait
 | 5～7 | 原任务失败时重试 | 第 5 条返回 202 后，用第 6 条查新任务。第 7 条重复请求原任务，预期 409。原任务已成功时可跳过本组 |
 | 8～12 | 可选清理与复查 | **第 8 条会删除最近一次成功上传所引用的文件、录音和全部任务。** 确认后再执行。删除后查询应返回 404，第 11 条仅在重试成功创建新任务后使用 |
 | 13～22 | 独立的异常请求 | 检查非法扩展名、缺文件、分页越界参数、资源不存在和 UUID 格式错误 |
+| 23 | 订阅[流式摘要](#stream) | 第 1 条成功后立即执行，在删除录音前订阅。若客户端缓冲，请改用下方 curl 示例 |
 
 默认 Mock 转写可直接使用内置测试字节。真实转写时，将第 1 条请求里的 `upload-test-payload` 整行替换为 `< ./meeting.wav`，把音频放在调试文件旁。若服务未配置真实 LLM，转写成功后会得到 `LLM_NOT_CONFIGURED`，可用来验证失败重试。请逐条执行，避免轮询结束前误触清理操作。
 
@@ -117,7 +118,48 @@ asr retry "<task_id>" --wait
 | `POST` | `/v1/tasks/{task_id}/retry` | 重试最新且无后继的失败任务，创建新任务并保留历史 |
 | `GET` | `/v1/recordings?page=1&page_size=20` | 录音列表，按创建时间倒序并附带最新任务 |
 | `GET` | `/v1/recordings/{recording_id}` | 录音详情；最新任务成功时返回 `transcript` 和 `result` |
+| `GET` | `/v1/recordings/{recording_id}/summary/stream` | 通过 SSE 查看最新任务的摘要生成过程 |
 | `DELETE` | `/v1/recordings/{recording_id}` | 删除录音、磁盘音频和全部关联任务，返回 204 |
+
+<a id="stream"></a>
+### 实时订阅摘要
+
+上传后立即使用返回的 **录音 ID**。交互终端 `./asr` 和 `asr-text` 会自动订阅，预览一句话摘要。若要查看所有原始事件，可运行下面的命令。请替换示例 ID。
+
+```bash
+curl -N -H 'Accept: text/event-stream' \
+  'http://127.0.0.1:8000/v1/recordings/<recording_id>/summary/stream'
+```
+
+接口返回 `200 text/event-stream`。每个事件以空行结束，`data` 是单行 JSON，包含 `task_id`。例如模型刚开始输出时可能收到以下内容。
+
+```text
+event: status
+data: {"task_id":"T1","status":"summarizing"}
+
+event: delta
+data: {"task_id":"T1","delta":"{\"summary\":\"周五"}
+
+event: delta
+data: {"task_id":"T1","delta":"上线。\",\"key_points\":[],\"todos\":[]}"}
+
+event: done
+data: {"task_id":"T1","status":"done","result":{"summary":"周五上线。","key_points":[],"todos":[]}}
+
+```
+
+| 事件 | 客户端处理 |
+|---|---|
+| `status` | 显示当前阶段，可能是 `pending`、`transcribing` 或 `summarizing` |
+| `delta` | 按顺序拼接 `data.delta`。内容是 JSON 文本片段，可能包含未闭合的引号，仅用于预览 |
+| `done` | 用 `data.result` 替换草稿。结果通过三字段校验并已入库，与详情一致 |
+| `failed` | 丢弃草稿，查看 `data.error.stage`、`code`、`message`。重试创建新任务后重新订阅 |
+| `deleted` | 录音已删除，停止等待并清除预览 |
+
+- 浏览器使用 `EventSource` 时，监听上述具名事件，在 `done`、`failed` 或 `deleted` 时调用 `.close()` 避免自动重连。空闲时约每 10 秒发送一条注释保活。反向代理需关闭响应缓冲。
+- 订阅只观察连接建立时的最新任务。多人同时订阅、断开和重连不会发起额外的模型请求。重连前清空旧草稿，进行中任务会从头补发本次生成的片段，不支持按 `Last-Event-ID` 续传。
+- 已结束的任务只返回终态。无效 ID 和不存在的录音在建立流前分别返回 400 和 404。网络意外中断时可通过任务接口确认状态，交互终端会回退到轮询。
+- 仅转发上游 `delta.content`，不转发推理过程。若兼容服务忽略流式参数并直接返回完整 JSON，仍会校验并保存结果，但没有逐段预览。上游主动拒绝请求时沿用模型错误处理。
 
 ### `POST /v1/recordings`　上传一份录音
 
@@ -400,7 +442,7 @@ LIMIT 5;
 摘要阶段已接入真实 OpenAI 兼容接口，不使用 Mock：
 
 - `SummaryClient.from_settings` 读取 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 和 `LLM_TIMEOUT_SECONDS`；三项必填配置任一为空时任务在摘要阶段以 `LLM_NOT_CONFIGURED` 失败，不静默降级。
-- 请求 `POST {LLM_BASE_URL}/chat/completions`，发送系统提示词和转写文本，要求单个 JSON 对象，使用 `response_format={"type": "json_object"}`、`temperature=0`。
+- 请求 `POST {LLM_BASE_URL}/chat/completions`，发送系统提示词和转写文本，要求单个 JSON 对象，后台任务使用 `stream=true`、`response_format={"type": "json_object"}` 和 `temperature=0`。
 - 总超时覆盖连接、请求与读取；401/403、429、5xx、超时、连接失败、截断、空响应、非法 JSON 和字段校验失败分别映射为 `LLM_*` 错误码，详见第 2 节。
 - 转写文本仅作为待总结资料，提示词声明不执行其中的指令；响应严格校验 `summary`、`key_points`、`todos` 三个字段。
 
@@ -445,6 +487,7 @@ RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
 | [test_asr.py](../tests/test_asr.py) | Mock ASR 5～15 秒等待、0.1999/0.20 失败边界、失败仍消耗等待、缺失文件；FasterWhisperASR 参数透传、语言自动识别、模型缓存、工作线程加载与转写、依赖缺失/模型加载失败/推理失败错误码与脱敏 |
 | [test_bailian.py](../tests/test_bailian.py) | 本地 WebSocket 模拟、分段重采样、热词、过滤助手回复、鉴权与超时错误脱敏 |
 | [test_asr_config.py](../tests/test_asr_config.py) | 默认装配 `MockASR`、`ASR_BACKEND=faster-whisper` 别名与 `ASR_*` 配置生效、非法后端和空模型名校验失败 |
+| [test_summary_stream.py](../tests/test_summary_stream.py) | 控制上游暂停，验证首片实时到达、多客户端、断开、重连补发、终态回放、超时和格式错误、重试隔离与删除 |
 | [test_llm.py](../tests/test_llm.py) | 请求格式与脱敏、超时、连接/401/429/5xx 分类、外层响应校验、空内容/截断/非法 JSON/字段缺失与类型错误、合法空待办数组、缺配置不发请求 |
 | [test_pipeline.py](../tests/test_pipeline.py) | 并发上限与排队、上传响应不被慢转写阻塞、成功全链路、转写失败与摘要失败保留原因且不终止后续任务、空转写不调用 LLM、真实适配器超时/非法 JSON 后下一任务仍成功、重启释放领取并续跑摘要、条件更新防过期覆盖 |
 | [test_recordings_list.py](../tests/test_recordings_list.py) | 列表稳定排序、相同创建时间按 ID 倒序、分页与越界页、总数与分页一致性、最新任务选择、多次重试不增加条目、删除中录音隐藏、默认分页与非法参数 |
