@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from backend.app.services.asr import FasterWhisperASR
+from backend.app.config import Settings
+from backend.app.services.asr import FasterWhisperASR, create_asr
 
 pytestmark = pytest.mark.asyncio
 
@@ -23,3 +24,17 @@ async def test_real_faster_whisper_smoke():
     )
     transcript = await asr.transcribe(audio)
     assert transcript.strip()
+
+
+@pytest.mark.skipif(
+    os.getenv("RUN_REAL_BAILIAN") != "1",
+    reason="显式开启才会向百炼发送指定录音，可能产生费用",
+)
+async def test_real_bailian_smoke():
+    audio = Path(os.environ.get("ASR_TEST_AUDIO", ""))
+    assert audio.is_file(), "请设置 ASR_TEST_AUDIO 指向可上传给百炼的测试音频"
+    settings = Settings()
+    assert settings.asr_backend == "bailian_realtime", "请先配置 ASR_BACKEND=bailian_realtime"
+    transcript = await create_asr(settings).transcribe(audio)
+    assert transcript.strip()
+    print(transcript)

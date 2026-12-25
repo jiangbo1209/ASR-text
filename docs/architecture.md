@@ -16,7 +16,7 @@ flowchart LR
     API -->|分页、详情、任务查询| DB
     DB -->|FOR UPDATE SKIP LOCKED 领取| W["后台 asyncio 消费者"]
     W -->|确认文件存在| D
-    W --> A["ASR：默认 Mock 5～15 秒 / 20% 失败<br/>可选 faster-whisper 本地真实转写"]
+    W --> A["ASR：默认 Mock 5～15 秒 / 20% 失败<br/>可选本地 Whisper 或百炼云端转写"]
     A -->|transcript 与 summarizing 一起提交| DB
     W -->|仅发送转写文本| L["真实 LLM HTTP API"]
     L --> V["解析 JSON 与校验三字段"]
@@ -35,7 +35,7 @@ flowchart LR
 | 工作线程写文件 | 同步磁盘操作放入线程池，分块读写避免阻塞事件循环 | [recordings.py](../backend/app/services/recordings.py) |
 | PostgreSQL 与 asyncpg | 文件落盘后才获取连接、开启短事务；等待 ASR 或模型响应期间不占事务 | [startup.py](../backend/app/startup.py)、[store.py](../backend/app/services/store.py) |
 | 单进程 asyncio 消费者 | 用 `FOR UPDATE OF t SKIP LOCKED` 排他领取，数据库是唯一任务来源；仅适用于单实例部署 | [pipeline.py](../backend/app/services/pipeline.py) |
-| 可切换 ASR 后端 | Mock 精确模拟 5～15 秒等待与 20% 失败；faster-whisper 在工作线程懒加载模型并缓存，异常映射为 `ASR_*` 错误码 | [asr.py](../backend/app/services/asr.py)、[config.py](../backend/app/config.py) |
+| 可切换 ASR 后端 | Mock 精确模拟 5～15 秒等待与 20% 失败；faster-whisper 在本地懒加载模型并缓存，百炼通过 WebSocket 接收音频并返回转写原文 | [asr.py](../backend/app/services/asr.py)、[bailian.py](../backend/app/services/bailian.py) |
 | 真实摘要适配器 | 单个 HTTPX 客户端；总超时覆盖全过程；区分超时、连接、鉴权、限流、上游和格式异常 | [llm.py](../backend/app/services/llm.py)、[prompts.py](../backend/app/templates/prompts.py) |
 | 条件写回与领取标识 | 每次领取生成新 `claim_id`；写回校验任务、领取标识、期望状态和录音未在删除中 | [pipeline.py](../backend/app/services/pipeline.py)、[store.py](../backend/app/services/store.py) |
 | 分页与最新任务 | 只读事务内统计总数并分页；`LATERAL` 取每条录音最新任务，按时间与 ID 稳定排序 | [store.py](../backend/app/services/store.py)、[recordings.py](../backend/app/routers/recordings.py) |

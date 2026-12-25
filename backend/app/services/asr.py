@@ -130,6 +130,10 @@ class FasterWhisperASR:
 def create_asr(settings: Settings) -> ASRBackend:
     if settings.asr_backend == "mock":
         return MockASR()
+    if settings.asr_backend == "bailian_realtime":
+        from backend.app.services.bailian import BailianRealtimeASR
+
+        return BailianRealtimeASR(settings)
     return FasterWhisperASR(
         model_size=settings.asr_model,
         device=settings.asr_device,

@@ -49,6 +49,15 @@ async def lifespan(app: FastAPI):
         asr = create_asr(settings)
         if settings.asr_backend == "mock":
             log.info("event=asr_configured backend=mock failure_rate=0.20")
+        elif settings.asr_backend == "bailian_realtime":
+            if not settings.asr_api_key.get_secret_value().strip():
+                log.warning("event=asr_not_configured 请填写百炼 ASR_API_KEY 并重启 API。")
+            else:
+                log.info(
+                    "event=asr_configured backend=bailian_realtime model=%s language=%s",
+                    settings.asr_model,
+                    settings.asr_language or "auto",
+                )
         else:
             log.info(
                 "event=asr_configured backend=%s model=%s device=%s compute_type=%s language=%s",

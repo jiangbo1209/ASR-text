@@ -21,7 +21,7 @@ docker compose up -d --build
 
 **HTTP 调试**　打开 [Swagger UI](http://127.0.0.1:8000/docs)，或在 VS Code REST Client 中依次执行 [requests.http](./requests.http) 的第 1～4 条请求。用 `task_id` 查询进度，完成后用 `recording_id` 读取结果。
 
-> 默认使用模拟转写，返回固定文本。要识别自己的录音，请[启用 faster-whisper](./docs/setup.md#models)。未配置摘要密钥时，仍可测试上传、查询和失败重试。
+> 默认使用模拟转写，返回固定文本。要识别自己的录音，可[选择本地 Whisper 或阿里云百炼](./docs/setup.md#models)。未配置摘要密钥时，仍可测试上传、查询和失败重试。
 
 ## 服务如何处理录音
 

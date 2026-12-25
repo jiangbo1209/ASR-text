@@ -22,6 +22,7 @@ services:
       context: .
       args:
         INSTALL_ASR: "${INSTALL_ASR:-0}"
+        ASR_BACKEND: "${ASR_BACKEND:-mock}"
     restart: unless-stopped
     depends_on:
       db:
@@ -40,6 +41,9 @@ services:
       ASR_COMPUTE_TYPE: "${ASR_COMPUTE_TYPE:-int8}"
       ASR_LANGUAGE: "${ASR_LANGUAGE:-}"
       ASR_DOWNLOAD_ROOT: "${ASR_DOWNLOAD_ROOT:-/models}"
+      ASR_API_KEY: "${ASR_API_KEY:-}"
+      ASR_WS_URL: "${ASR_WS_URL:-wss://dashscope.aliyuncs.com/api-ws/v1/realtime}"
+      ASR_HOTWORDS: "${ASR_HOTWORDS:-}"
       LLM_BASE_URL: "${LLM_BASE_URL:-}"
       LLM_MODEL: "${LLM_MODEL:-}"
       LLM_API_KEY: "${LLM_API_KEY:-}"

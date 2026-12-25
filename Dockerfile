@@ -7,12 +7,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 ARG INSTALL_ASR=0
+ARG ASR_BACKEND=mock
 
 COPY pyproject.toml README.md ./
 COPY backend ./backend
 COPY sql ./sql
 
-RUN if [ "$INSTALL_ASR" = "1" ]; then \
+RUN if [ "$ASR_BACKEND" = "bailian_realtime" ] || [ "$ASR_BACKEND" = "bailian-realtime" ]; then \
+      pip install --timeout 120 --no-cache-dir -e '.[bailian]'; \
+    elif [ "$INSTALL_ASR" = "1" ]; then \
       pip install --no-cache-dir -e '.[asr]'; \
     else \
       pip install --no-cache-dir -e .; \

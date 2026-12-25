@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
 MAX_FILE_BYTES = 50 * 1024 * 1024
-ASRBackend = Literal["mock", "faster_whisper"]
+ASRBackend = Literal["mock", "faster_whisper", "bailian_realtime"]
 
 
 class Settings(BaseSettings):
@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     asr_compute_type: str = Field(default="int8", min_length=1)
     asr_language: str = ""
     asr_download_root: str = ""
+    asr_api_key: SecretStr = SecretStr("")
+    asr_ws_url: str = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+    asr_hotwords: str = ""
     llm_base_url: str = ""
     llm_model: str = ""
     llm_api_key: SecretStr = SecretStr("")

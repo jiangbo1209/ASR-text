@@ -170,7 +170,9 @@ asr retry "<task_id>" --wait
 | 阶段 | 错误码 | 含义 |
 |---|---|---|
 | `transcribing` | `ASR_MOCK_FAILED` | 命中 Mock ASR 的 20% 失败概率，未调用摘要模型 |
-| `transcribing` | `ASR_UNAVAILABLE` | 选择 `faster_whisper` 但未安装可选依赖 `.[asr]` |
+| `transcribing` | `ASR_UNAVAILABLE` | 未安装对应的 `.[asr]` 或 `.[bailian]` 可选依赖 |
+| `transcribing` | `ASR_NOT_CONFIGURED` / `ASR_AUTH_FAILED` | 检查百炼转写密钥、地域、模型和授权 |
+| `transcribing` | `ASR_PROVIDER_ERROR` / `ASR_TIMEOUT` | 检查百炼连接、服务额度和响应超时 |
 | `transcribing` | `ASR_MODEL_LOAD_FAILED` | 本地转写模型加载或首次下载失败 |
 | `transcribing` | `ASR_TRANSCRIBE_FAILED` | 音频解码或本地推理失败 |
 | `transcribing` | `ASR_EMPTY_RESULT` | 转写结果为空，不会发起无效摘要请求 |
@@ -364,7 +366,7 @@ LIMIT 5;
 <a id="asr"></a>
 ## 5. 转写与摘要实现
 
-### 转写：默认 Mock，可选 faster-whisper
+### 转写后端
 
 题目 PDF 第 2 页明确“转写阶段（Mock）：不要求接入真实 ASR”。因此默认 `ASR_BACKEND=mock`：不读取音频内容，等待 5～15 秒后按 20% 概率失败，成功时返回固定会议文本，便于贴合验收要求和离线测试。
 
@@ -385,6 +387,12 @@ LIMIT 5;
 
 - Docker Compose 启用：在 `.env` 设置 `INSTALL_ASR=1`、`ASR_BACKEND=faster_whisper`（可设 `ASR_MODEL`、`ASR_LANGUAGE=zh`）后执行 `docker compose up -d --build`。镜像会安装 `.[asr]`，模型缓存挂载在 `models` 卷的 `/models`；修改 `INSTALL_ASR` 后需要重新构建。
 
+设置 `ASR_BACKEND=bailian_realtime` 时，按[百炼配置](./setup.md#models)安装 `.[bailian]`。该后端使用 Qwen-Audio Realtime 的输入转写能力，CLI、数据库和摘要接口保持不变。
+
+- PyAV 在后台线程将音频解码为 16 kHz、16 位单声道 PCM。长录音通常在每段第 21～25 秒之间选较安静处拆分，连续发言时仍可能切断词句。
+- 按[客户端事件文档](https://help.aliyun.com/zh/model-studio/fun-audiochat-client-events)禁用自动断句，每 40 毫秒发送一帧，分段提交。可选热词使用普通权重 3。
+- 根据提交返回的 `item_id` 提取[输入转写最终事件](https://help.aliyun.com/zh/model-studio/qwen-audio-realtime-server-events)的 `transcript`，忽略中间结果，不请求助手回复。任一段失败则整个转写任务失败。重试会从头发送录音，可能再次计费。
+
 ### 摘要：真实 LLM
 
 摘要阶段已接入真实 OpenAI 兼容接口，不使用 Mock：
@@ -404,7 +412,7 @@ LIMIT 5;
 - **配置**：Compose 自动读取根目录 `.env` 做变量替换，不把 `.env` 打进镜像（[.dockerignore](../.dockerignore) 已排除 `.env`、`.git`、`data` 等）。`POSTGRES_PASSWORD` 留空时使用默认开发密码，公网部署建议在 `.env` 设置随机密码；`LLM_*` 缺失时 API 仍可启动，任务会在摘要阶段以 `LLM_NOT_CONFIGURED` 失败。没有 `.env` 也可直接启动。
 - **数据库连接**：API 容器内使用 `DB_HOST=db`、`DB_PORT=5432`，与 `.env` 中供本地启动使用的 `127.0.0.1:55432` 不冲突；数据库服务不向宿主机暴露端口。
 - **持久化**：`pgdata` 卷挂载到 PostgreSQL 数据目录，`audio` 卷挂载到 API 的 `/data/audio`，`models` 卷挂载到 `/models` 保存可选真实转写模型缓存。`docker compose down` 保留数据，重启或重建 API 容器后录音、任务、音频和模型仍在；`docker compose down -v` 会同时删除三个卷。
-- **可选真实转写**：`.env` 设置 `INSTALL_ASR=1` 与 `ASR_BACKEND=faster_whisper` 后执行 `docker compose up -d --build` 重新构建；默认 `INSTALL_ASR=0`、`ASR_BACKEND=mock` 不安装额外依赖。其余 `ASR_*` 配置会自动传入 API 容器。
+- **可选真实转写**：`.env` 设置 `INSTALL_ASR=1` 与 `ASR_BACKEND=faster_whisper` 后执行 `docker compose up -d --build` 重新构建；百炼设置 `ASR_BACKEND=bailian_realtime` 后重新构建，自动安装 `.[bailian]`。默认 `INSTALL_ASR=0`、`ASR_BACKEND=mock` 不安装额外依赖。其余 `ASR_*` 配置会自动传入 API 容器。
 - **启动顺序与健康检查**：`api` 等待 `db` 的 `pg_isready` 健康检查通过后启动；API 健康检查访问 `/openapi.json`。启动日志可看到自动建表、恢复领取、`asr_configured` 与 `workers_started`。
 - **端口与对外访问**：默认绑定 `0.0.0.0:8000`，其他机器可通过 `http://<服务器公网 IP>:8000/docs` 访问；云服务器需在安全组/防火墙放行 TCP `8000`。仅本机访问可设 `API_BIND=127.0.0.1`，端口冲突可用 `API_PORT=18000` 覆盖宿主机端口。按题目要求未实现鉴权，公网部署时注意限制访问来源。
 
@@ -418,7 +426,7 @@ docker compose logs -f api
 <a id="tests"></a>
 ## 7. 测试与排错
 
-在仓库根目录运行。离线测试需要连接开发库，数据库角色需有在该库中创建 schema 的权限。每个用例使用随机命名的独立 schema，执行后清理；文件测试使用临时目录。真实模型测试默认跳过，只有显式设置 `RUN_REAL_LLM=1` 或 `RUN_REAL_ASR=1` 才执行。
+在仓库根目录运行。离线测试需要连接开发库，数据库角色需有在该库中创建 schema 的权限。每个用例使用随机命名的独立 schema，执行后清理；文件测试使用临时目录。真实模型测试默认跳过，按需设置 `RUN_REAL_LLM=1`、`RUN_REAL_ASR=1` 或 `RUN_REAL_BAILIAN=1` 单独启用。
 
 ```bash
 .venv/bin/python -m pytest -q
@@ -441,7 +449,7 @@ RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
 | [test_delete.py](../tests/test_delete.py) | 含多次重试的录音删除后文件/录音/全部任务消失、五种任务状态均可删除、摘要中删除后迟到 LLM 响应不写回、文件删除失败保留标记可重试、数据库不可用保留标记可重试、启动补偿清理失败继续与再次清理成功 |
 | [test_cli.py](../tests/test_cli.py) | 交互式路径、目录批处理、重试与中断恢复、CLI multipart 路径上传与 JSON 输出、`process` 轮询与终态结果、失败任务退出码与重试提示、retry 409 与 `--wait`、list/show/task/delete、API 错误结构、缺文件与网络错误、base URL 解析 |
 | [test_real_llm.py](../tests/test_real_llm.py) | 真实模型冒烟：语义包含周五发布、小林带期限、小周不虚构期限、暂不做前端不进入待办 |
-| [test_real_asr.py](../tests/test_real_asr.py) | 真实 faster-whisper 冒烟：`RUN_REAL_ASR=1` 且指定 `ASR_TEST_AUDIO` 时真实转写非空文本 |
+| [test_real_asr.py](../tests/test_real_asr.py) | 本地 Whisper 和百炼独立的真实转写测试，需显式指定音频和对应开关 |
 
 交互终端加入后，在 Python 3.12、PostgreSQL 16 上回归，**111 个测试通过，2 个真实后端测试默认跳过**。终端单文件和文件夹上传使用真实 HTTP 接口、隔离数据库及模拟转写和摘要响应验证。此前显式运行 `RUN_REAL_LLM=1` 和 `RUN_REAL_ASR=1` 均通过。另用真实模型和真实开发库完成了 Day 2 端到端成功链路与重启续跑（记录见 [docs/day2-acceptance.md](./day2-acceptance.md)），Day 3 在隔离测试 schema 下覆盖列表分页、并发重试、处理中删除、迟到写回与删除补偿；真实服务联调记录见 [docs/day3-acceptance.md](./day3-acceptance.md)。CLI 已在运行中的真实服务上完成 `process`、`upload`、`list`、`show` 与 `delete` 联调。Day 4 已从远端全新克隆，通过 Docker Compose 在空数据卷上完成启动、真实模型成功链路、失败重试、重启持久化与删除验证，并核对仓库权限、提交历史和提交链接，记录见 [docs/day4-acceptance.md](./day4-acceptance.md)。真实 faster-whisper 转写与真实 LLM 摘要的端到端联调见 [docs/asr-acceptance.md](./asr-acceptance.md)。
 
