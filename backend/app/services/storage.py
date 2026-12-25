@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 from typing import BinaryIO
 from uuid import UUID
@@ -40,6 +41,7 @@ def save_audio(directory: Path, recording_id: UUID, filename: str, stream: Binar
     target = directory / f"{recording_id}{ext}"
     temp = directory / f"{recording_id}.part"
     size = 0
+    digest = hashlib.sha256()
     try:
         with temp.open("xb") as out:
             while chunk := stream.read(CHUNK_SIZE):
@@ -47,9 +49,23 @@ def save_audio(directory: Path, recording_id: UUID, filename: str, stream: Binar
                 if size > MAX_FILE_BYTES:
                     raise APIError(413, "FILE_TOO_LARGE", "文件大小不能超过 50 MB。")
                 out.write(chunk)
+                digest.update(chunk)
         if not size:
             raise APIError(400, "FILE_REQUIRED", "文件内容不能为空。")
         temp.replace(target)
-        return name, target, size
+        return name, target, size, digest.digest()
     finally:
         temp.unlink(missing_ok=True)
+
+
+def audio_digest(path: Path) -> bytes:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
+def reuse_audio(candidate: Path, original: Path) -> None:
+    """调用者已锁定录音行。同内容文件可补回意外丢失的源文件。"""
+    if original.is_file():
+        candidate.unlink()
+    else:
+        candidate.replace(original)

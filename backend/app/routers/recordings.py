@@ -20,10 +20,21 @@ from backend.app.services.summary_stream import summary_events
 router = APIRouter(prefix="/recordings", tags=["录音"])
 
 
-@router.post("", status_code=202)
-async def create_recording(request: Request, file: UploadFile) -> UploadResult:
+@router.post(
+    "",
+    status_code=202,
+    responses={
+        200: {"model": UploadResult, "description": "文件内容相同，复用已有录音及最新任务"},
+        409: {"description": "相同录音正在删除"},
+    },
+)
+async def create_recording(request: Request, file: UploadFile, response: Response) -> UploadResult:
     state = request.app.state
-    return await upload(state.pool, state.audio_dir, file, request.state.request_id)
+    result, replayed = await upload(state.pool, state.audio_dir, file, request.state.request_id)
+    if replayed:
+        response.status_code = 200
+        response.headers["Idempotency-Replayed"] = "true"
+    return result
 
 
 @router.get("")

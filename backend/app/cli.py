@@ -99,7 +99,10 @@ def _upload_path(client: httpx.Client, path: Path) -> dict[str, Any]:
             )
     except OSError as exc:
         raise CliError(f"无法读取文件 {path}：{exc.strerror or exc}") from exc
-    return _expect_json(response)
+    payload = _expect_json(response)
+    if response.headers.get("Idempotency-Replayed") == "true":
+        print("  · 录音内容相同，复用已有录音和最新任务。", file=sys.stderr, flush=True)
+    return payload
 
 
 def wait_for_task(

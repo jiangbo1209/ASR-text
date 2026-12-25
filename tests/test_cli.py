@@ -520,3 +520,17 @@ def test_shell_stream_preview_then_validated_result(tmp_path, monkeypatch, capsy
     output = capsys.readouterr().out
     assert "摘要预览  今天开会" in output
     assert DETAIL["result"]["summary"] in output and "key_points" not in output
+
+
+def test_cli_upload_replay_keeps_json_clean(tmp_path, capsys):
+    path = write_audio(tmp_path)
+    result = {**UPLOAD_RESULT, "status": "done"}
+
+    def handler(request):
+        return httpx.Response(200, json=result, headers={"Idempotency-Replayed": "true"})
+
+    with make_client(handler) as client:
+        assert cli.main(["upload", str(path), "--json"], client=client) == 0
+    output = capsys.readouterr()
+    assert json.loads(output.out) == result
+    assert "复用已有录音" in output.err

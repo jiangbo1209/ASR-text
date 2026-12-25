@@ -10,7 +10,7 @@ TaskStatus = Literal["pending", "transcribing", "summarizing", "done", "failed"]
 class UploadResult(BaseModel):
     recording_id: UUID
     task_id: UUID
-    status: Literal["pending"] = "pending"
+    status: TaskStatus = "pending"
 
 
 class TaskError(BaseModel):

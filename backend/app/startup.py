@@ -8,7 +8,7 @@ from backend.app.services import store
 from backend.app.services.asr import create_asr
 from backend.app.services.llm import SummaryClient
 from backend.app.services.pipeline import WorkerPool
-from backend.app.services.recordings import cleanup_pending_deletions
+from backend.app.services.recordings import backfill_upload_hashes, cleanup_pending_deletions
 
 log = logging.getLogger("uvicorn.error")
 
@@ -32,6 +32,9 @@ async def lifespan(app: FastAPI):
                 cleaned,
                 cleanup_failed,
             )
+        indexed = await backfill_upload_hashes(pool, audio_dir)
+        if indexed:
+            log.info("event=upload_hashes_indexed count=%d", indexed)
         recovered = await store.recover_claims(pool)
         if recovered:
             log.info("event=claims_recovered count=%d", recovered)

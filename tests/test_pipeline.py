@@ -150,11 +150,11 @@ async def test_worker_concurrency_keeps_extra_task_pending(client, pool, tmp_pat
         pool=pool, audio_dir=tmp_path, asr=asr, llm=llm, concurrency=2, poll_seconds=0.01
     ):
         try:
-            first = UUID((await upload(client))["task_id"])
-            second = UUID((await upload(client))["task_id"])
+            first = UUID((await upload(client, content=b"first"))["task_id"])
+            second = UUID((await upload(client, content=b"second"))["task_id"])
             for task_id in (first, second):
                 await wait_for_status(pool, task_id, "transcribing")
-            third = UUID((await upload(client))["task_id"])
+            third = UUID((await upload(client, content=b"third"))["task_id"])
             queued = await pool.fetchrow("SELECT status, claim_id FROM tasks WHERE id=$1", third)
             assert queued["status"] == "pending" and queued["claim_id"] is None
             assert await pool.fetchval("SELECT count(*) FROM tasks WHERE claim_id IS NOT NULL") == 2
@@ -316,14 +316,14 @@ async def test_real_adapter_timeout_and_invalid_json_then_next_task_succeeds(
         )
         await workers.start()
         try:
-            first = await upload(client, "first.wav")
+            first = await upload(client, "first.wav", b"first")
             first_row = await wait_for_status(pool, UUID(first["task_id"]), "failed")
             assert first_row["failed_stage"] == "summarizing"
             assert first_row["error_code"] == "LLM_TIMEOUT"
             assert first_row["transcript"] == DEFAULT_TRANSCRIPT
             assert first_row["summary_json"] is None
 
-            second = await upload(client, "second.wav")
+            second = await upload(client, "second.wav", b"second")
             second_row = await wait_for_status(pool, UUID(second["task_id"]), "failed")
             assert second_row["failed_stage"] == "summarizing"
             assert second_row["error_code"] == "LLM_INVALID_JSON"
@@ -336,7 +336,7 @@ async def test_real_adapter_timeout_and_invalid_json_then_next_task_succeeds(
                 "message": "摘要结果不是有效的 JSON。",
             }
 
-            third = await upload(client, "third.wav")
+            third = await upload(client, "third.wav", b"third")
             third_row = await wait_for_status(pool, UUID(third["task_id"]), "done")
             assert json.loads(third_row["summary_json"]) == VALID_SUMMARY
             assert calls == 3

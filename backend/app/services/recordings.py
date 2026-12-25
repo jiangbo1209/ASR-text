@@ -97,27 +97,69 @@ async def cleanup_pending_deletions(
     return cleaned, failed
 
 
-async def upload(pool: asyncpg.Pool, directory: Path, file: UploadFile, request_id: str):
-    recording_id, task_id = uuid4(), uuid4()
-    log.info(
-        "event=upload_started request_id=%s recording_id=%s task_id=%s",
-        request_id,
-        recording_id,
-        task_id,
+async def backfill_upload_hashes(pool: asyncpg.Pool, directory: Path) -> int:
+    """升级时只读尚未计算指纹的历史文件，保留旧 ID 及所有任务。"""
+    rows = await pool.fetch(
+        "SELECT id, storage_key FROM recordings WHERE content_sha256 IS NULL AND deleting_at IS NULL"
     )
+    updated = 0
+    for row in rows:
+        path = storage.resolve_audio_path(directory, row["storage_key"])
+        if path is None or not path.is_file():
+            log.warning("event=upload_hash_missing recording_id=%s", row["id"])
+            continue
+        try:
+            digest = await run_in_threadpool(storage.audio_digest, path)
+        except OSError as exc:
+            log.warning("event=upload_hash_failed recording_id=%s errno=%s", row["id"], exc.errno)
+            continue
+        await pool.execute(
+            "UPDATE recordings SET content_sha256=$2 WHERE id=$1 AND content_sha256 IS NULL",
+            row["id"],
+            digest,
+        )
+        updated += 1
+    return updated
+
+
+async def upload(
+    pool: asyncpg.Pool, directory: Path, file: UploadFile, request_id: str
+) -> tuple[UploadResult, bool]:
+    recording_id, task_id = uuid4(), uuid4()
+    log.info("event=upload_started request_id=%s", request_id)
     try:
-        name, target, size = await run_in_threadpool(
+        name, target, size, digest = await run_in_threadpool(
             storage.save_audio, directory, recording_id, file.filename or "", file.file
         )
     except OSError as exc:
         log.error("event=storage_failed recording_id=%s errno=%s", recording_id, exc.errno)
         raise APIError(500, "FILE_WRITE_FAILED", "录音保存失败。") from exc
-    log.info("event=audio_saved recording_id=%s size_bytes=%d", recording_id, size)
+    log.info("event=audio_saved request_id=%s size_bytes=%d", request_id, size)
 
     committing = False
     try:
-        async with pool.acquire(timeout=5) as conn, conn.transaction():
-            await store.create_recording(conn, recording_id, task_id, name, target.name, size)
+        async with pool.acquire(timeout=5) as conn, conn.transaction(isolation="read_committed"):
+            match = await store.lock_matching_upload(conn, digest)
+            if match is not None:
+                if match["deleting_at"] is not None:
+                    raise APIError(409, "RECORDING_DELETING", "相同录音正在删除，请稍后重试。")
+                original = storage.resolve_audio_path(directory, match["storage_key"])
+                if original is None:
+                    raise APIError(500, "FILE_WRITE_FAILED", "录音存储路径无效。")
+                latest = await store.latest_upload_task(conn, match["id"])
+                try:
+                    await run_in_threadpool(storage.reuse_audio, target, original)
+                except OSError as exc:
+                    raise APIError(500, "FILE_WRITE_FAILED", "录音文件整理失败。") from exc
+                log.info(
+                    "event=upload_replayed request_id=%s recording_id=%s task_id=%s status=%s",
+                    request_id,
+                    match["id"],
+                    latest["task_id"],
+                    latest["status"],
+                )
+                return UploadResult(recording_id=match["id"], **latest), True
+            await store.create_recording(conn, recording_id, task_id, name, target.name, size, digest)
             committing = True
     except (Exception, asyncio.CancelledError) as exc:
         # COMMIT 途中断线时服务端可能已提交。只有明确没写入时才能删正式文件。
@@ -136,7 +178,7 @@ async def upload(pool: asyncpg.Pool, directory: Path, file: UploadFile, request_
                 raise
             if exists:
                 log.warning("event=commit_confirmed recording_id=%s", recording_id)
-                return UploadResult(recording_id=recording_id, task_id=task_id)
+                return UploadResult(recording_id=recording_id, task_id=task_id), False
             # 连接中断时原事务可能仍未结束。保留文件待核对，避免误删。
             if isinstance(exc, (asyncpg.PostgresConnectionError, ConnectionError, TimeoutError)):
                 log.error("event=commit_unknown recording_id=%s", recording_id)
@@ -153,4 +195,4 @@ async def upload(pool: asyncpg.Pool, directory: Path, file: UploadFile, request_
         recording_id,
         task_id,
     )
-    return UploadResult(recording_id=recording_id, task_id=task_id)
+    return UploadResult(recording_id=recording_id, task_id=task_id), False

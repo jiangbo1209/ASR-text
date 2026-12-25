@@ -22,9 +22,31 @@ async def create_pool(settings: Settings, *, schema: str = "public") -> asyncpg.
 
 
 async def initialize(pool: asyncpg.Pool) -> None:
-    sql = (ROOT / "sql/001_init.sql").read_text(encoding="utf-8")
     async with pool.acquire() as conn, conn.transaction():
-        await conn.execute(sql)
+        for name in ("001_init.sql", "002_upload_hash.sql"):
+            await conn.execute((ROOT / "sql" / name).read_text(encoding="utf-8"))
+
+
+async def lock_matching_upload(conn: asyncpg.Connection, digest: bytes) -> asyncpg.Record | None:
+    """同一文件的上传串行判断。锁只用于协调，匹配使用全部 32 字节。"""
+    lock_id = int.from_bytes(digest[:8], "big", signed=True)
+    await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", lock_id)
+    # READ COMMITTED 下在获得锁后另发查询，才能看到前一事务刚提交的记录。
+    return await conn.fetchrow(
+        """SELECT id, storage_key, deleting_at FROM recordings
+           WHERE content_sha256 = $1
+           ORDER BY (deleting_at IS NULL) DESC, created_at DESC, id DESC
+           LIMIT 1 FOR UPDATE""",
+        digest,
+    )
+
+
+async def latest_upload_task(conn: asyncpg.Connection, recording_id: UUID) -> asyncpg.Record:
+    return await conn.fetchrow(
+        """SELECT id AS task_id, status FROM tasks
+           WHERE recording_id=$1 ORDER BY attempt_no DESC LIMIT 1""",
+        recording_id,
+    )
 
 
 async def create_recording(
@@ -34,15 +56,17 @@ async def create_recording(
     original_name: str,
     storage_key: str,
     size: int,
+    digest: bytes | None = None,
 ) -> None:
     # 由调用方管理事务，确保两次 INSERT 要么同时提交，要么一起回滚。
     await conn.execute(
-        """INSERT INTO recordings (id, original_name, storage_key, size_bytes)
-           VALUES ($1, $2, $3, $4)""",
+        """INSERT INTO recordings (id, original_name, storage_key, size_bytes, content_sha256)
+           VALUES ($1, $2, $3, $4, $5)""",
         recording_id,
         original_name,
         storage_key,
         size,
+        digest,
     )
     await conn.execute(
         "INSERT INTO tasks (id, recording_id) VALUES ($1, $2)", task_id, recording_id
