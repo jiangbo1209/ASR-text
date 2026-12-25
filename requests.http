@@ -2,6 +2,8 @@
 # 按需修改服务地址，逐条点击 Send Request。请勿一次性执行全部请求。
 # 上传成功后，后续请求从 upload 的响应自动读取录音 ID 和任务 ID。
 # 需要流式摘要时，执行第 1 条后立即执行第 23 条，务必在删除录音前订阅。
+# 第 1 条后可立即执行第 24 条验证改名去重。若首次就返回 200，说明引用了已有录音，
+# 请确认它是可删除的测试数据再执行第 8 条。
 # 1 → 2（轮询）→ 3 → 4。若任务成功，跳到 8 或保留数据；失败时可执行 5～7。
 # 默认 Mock 可直接使用下方测试字节。真实 ASR 请将第 1 条的 upload-test-payload
 # 整行换成 < ./meeting.wav 并将可用音频放在此文件旁，filename 后缀也要匹配。
@@ -9,7 +11,7 @@
 # 重新执行第 1 条会更新 upload 引用。第 8 条会删除该次上传及其全部任务。
 @baseUrl = http://127.0.0.1:8000
 
-### 1. 创建录音和任务，预期 202 + pending
+### 1. 首次上传预期 202 + pending。相同内容返回 200 和已有任务状态
 # @name upload
 POST {{baseUrl}}/v1/recordings
 Content-Type: multipart/form-data; boundary=AsrBoundary
@@ -103,3 +105,15 @@ missing-file
 ### 23. 实时摘要。第 1 条上传后立即执行，已完成时仅返回 done。若客户端缓冲，请用文档中的 curl -N。
 GET {{baseUrl}}/v1/recordings/{{upload.response.body.$.recording_id}}/summary/stream
 Accept: text/event-stream
+
+### 24. 紧接第 1 条执行。相同字节、不同文件名，预期 200 和 Idempotency-Replayed: true，两个 ID 均相同
+# 真实 ASR 请将此处的测试字节和第 1 条一起换成同一录音。
+POST {{baseUrl}}/v1/recordings
+Content-Type: multipart/form-data; boundary=ReplayBoundary
+
+--ReplayBoundary
+Content-Disposition: form-data; name="file"; filename="renamed-meeting.wav"
+Content-Type: audio/wav
+
+upload-test-payload
+--ReplayBoundary--

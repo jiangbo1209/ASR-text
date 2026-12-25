@@ -97,15 +97,16 @@ asr retry "<task_id>" --wait
 <a id="debug"></a>
 ### 调试文件
 
-打开仓库根目录的 [requests.http](../requests.http)。文件包含 **23 条请求**，覆盖 7 个业务接口。安装 VS Code 扩展 REST Client（`humao.rest-client`），启动服务后按需修改文件顶部的 `@baseUrl`，在每条请求上方点击 **Send Request**。
+打开仓库根目录的 [requests.http](../requests.http)。文件包含 **24 条请求**，覆盖 7 个业务接口。安装 VS Code 扩展 REST Client（`humao.rest-client`），启动服务后按需修改文件顶部的 `@baseUrl`，在每条请求上方点击 **Send Request**。
 
 | 请求编号 | 操作 | 核对结果 |
 |---|---|---|
-| 1～4 | 上传、轮询任务、查列表和详情 | 上传返回 202。后续请求自动读取上传响应中的两个 ID。重复执行第 2 条直到终态，成功后第 4 条应包含原文和摘要 |
+| 1～4 | 上传、轮询任务、查列表和详情 | 首次上传返回 202，内容相同返回 200。后续请求自动读取上传响应中的两个 ID。重复执行第 2 条直到终态，成功后第 4 条应包含原文和摘要 |
 | 5～7 | 原任务失败时重试 | 第 5 条返回 202 后，用第 6 条查新任务。第 7 条重复请求原任务，预期 409。原任务已成功时可跳过本组 |
 | 8～12 | 可选清理与复查 | **第 8 条会删除最近一次成功上传所引用的文件、录音和全部任务。** 确认后再执行。删除后查询应返回 404，第 11 条仅在重试成功创建新任务后使用 |
 | 13～22 | 独立的异常请求 | 检查非法扩展名、缺文件、分页越界参数、资源不存在和 UUID 格式错误 |
 | 23 | 订阅[流式摘要](#stream) | 第 1 条成功后立即执行，在删除录音前订阅。若客户端缓冲，请改用下方 curl 示例 |
+| 24 | 检查[上传幂等](#idempotency) | 紧接第 1 条执行，文件名不同、内容相同，检查返回 200 和同一组 ID |
 
 默认 Mock 转写可直接使用内置测试字节。真实转写时，将第 1 条请求里的 `upload-test-payload` 整行替换为 `< ./meeting.wav`，把音频放在调试文件旁。若服务未配置真实 LLM，转写成功后会得到 `LLM_NOT_CONFIGURED`，可用来验证失败重试。请逐条执行，避免轮询结束前误触清理操作。
 
@@ -113,7 +114,7 @@ asr retry "<task_id>" --wait
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `POST` | `/v1/recordings` | 上传录音（`multipart/form-data`，字段 `file`），返回 202 和录音、任务 ID |
+| `POST` | `/v1/recordings` | 上传录音（`multipart/form-data`，字段 `file`），新建返回 202，复用返回 200 |
 | `GET` | `/v1/tasks/{task_id}` | 查询任务状态和失败原因 |
 | `POST` | `/v1/tasks/{task_id}/retry` | 重试最新且无后继的失败任务，创建新任务并保留历史 |
 | `GET` | `/v1/recordings?page=1&page_size=20` | 录音列表，按创建时间倒序并附带最新任务 |
@@ -175,6 +176,28 @@ data: {"task_id":"T1","status":"done","result":{"summary":"周五上线。","key
 }
 ```
 
+<a id="idempotency"></a>
+### 同一文件重复上传
+
+默认按完整文件内容的 SHA-256 去重，不需要额外请求头。所有客户端共用一个去重范围。即使服务已重启、文件改名或多次并发提交，服务都会复用已有录音。文件仍需完整上传，并通过空文件、大小和后缀检查。
+
+| 条件 | 返回 | 后续操作 |
+|---|---|---|
+| 没有相同内容 | 202，状态 `pending` | 查询新任务或订阅 SSE |
+| 相同文件已存在 | 200，响应头 `Idempotency-Replayed: true` | 返回已有 `recording_id`、最新 `task_id` 和该任务的实际 `status` |
+| 相同内容只剩删除中的记录 | 409，`RECORDING_DELETING` | 等待删除完成，或先处理删除失败 |
+| 所有相同内容的记录均已删除 | 202，新 ID | 创建新录音和任务 |
+
+- 复用不会改动原文件名或任务历史。若已完成，可直接查看已有结果。若失败，请调用 `POST /v1/tasks/{task_id}/retry`，或在交互终端输入 `/retry`。此后再上传返回重试生成的最新任务。
+- 上传同名但字节不同的文件会创建独立任务。更换模型或热词不会改变文件指纹，同一文件仍会命中原结果。
+- **清理测试数据前先确认 ID**。若首次测试就收到 200，删除该 ID 会一并删除已有录音及其历史任务。
+
+用同一文件连续执行下列请求两次，观察响应状态、响应头和两个 ID。若文件已存在，两次均返回 200。
+
+```bash
+curl -i -F 'file=@meeting.wav' http://127.0.0.1:8000/v1/recordings
+```
+
 ### `GET /v1/tasks/{task_id}`　读取任务状态
 
 路径参数使用上传响应中的 **`task_id`**。正常查询返回 **HTTP 200 OK**。客户端建议每 1～2 秒轮询一次，到达 `done` 或 `failed` 后停止。
@@ -220,7 +243,7 @@ data: {"task_id":"T1","status":"done","result":{"summary":"周五上线。","key
 | `transcribing` | `ASR_MODEL_LOAD_FAILED` | 本地转写模型加载或首次下载失败 |
 | `transcribing` | `ASR_TRANSCRIBE_FAILED` | 音频解码或本地推理失败 |
 | `transcribing` | `ASR_EMPTY_RESULT` | 转写结果为空，不会发起无效摘要请求 |
-| `transcribing` / `summarizing` | `SOURCE_FILE_MISSING` | 任务关联的音频文件不存在，需重新上传 |
+| `transcribing` / `summarizing` | `SOURCE_FILE_MISSING` | 任务关联的文件不存在。可重新上传相同字节补回源文件，再重试失败任务 |
 | `summarizing` | `LLM_NOT_CONFIGURED` | 缺少模型地址、模型名或密钥，不会静默改用模拟摘要 |
 | `summarizing` | `LLM_TIMEOUT`、`LLM_CONNECT_FAILED` | 总时限超时或连接模型服务失败 |
 | `summarizing` | `LLM_AUTH_FAILED`、`LLM_RATE_LIMITED`、`LLM_UPSTREAM_ERROR` | 鉴权失败、限流或上游异常，不输出原始响应体和凭证 |
@@ -337,6 +360,7 @@ data: {"task_id":"T1","status":"done","result":{"summary":"周五上线。","key
 | 400 | `INVALID_ID`、`INVALID_REQUEST` | 路径中的任务/录音 UUID 格式或其他请求参数 |
 | 400 | `INVALID_PAGE` | `page` 是否大于等于 1、`page_size` 是否在 1～100 的整数范围内 |
 | 404 | `TASK_NOT_FOUND`、`RECORDING_NOT_FOUND` | 资源 ID 是否存在，关联录音是否已删除或标记删除 |
+| 409 | `RECORDING_DELETING` | 相同内容的录音尚未完成删除 |
 | 409 | `TASK_NOT_FAILED`、`TASK_ALREADY_RETRIED`、`SOURCE_FILE_MISSING` | 任务状态、已有后继或源音频文件是否满足重试条件 |
 | 413 | `FILE_TOO_LARGE` | 按文件内容字节数计量，multipart 边界不计入大小 |
 | 500 | `FILE_WRITE_FAILED`、`FILE_DELETE_FAILED`、`INTERNAL_ERROR` | 音频目录权限、磁盘空间、文件清理或未预期异常 |
@@ -347,11 +371,12 @@ data: {"task_id":"T1","status":"done","result":{"summary":"周五上线。","key
 <a id="schema"></a>
 ## 3. 表结构与一致性
 
-一份音频对应一条 `recordings` 记录。每次处理对应一条 `tasks` 记录，后续重试会新增任务并保留历史。完整约束及索引以 [001_init.sql](../sql/001_init.sql) 为准。
+一份音频对应一条 `recordings` 记录。每次处理对应一条 `tasks` 记录，后续重试会新增任务并保留历史。完整约束及索引见 [001_init.sql](../sql/001_init.sql) 和 [002_upload_hash.sql](../sql/002_upload_hash.sql)。
 
 | 表 | 字段与类型 | 用途 |
 |---|---|---|
 | `recordings` | `id uuid`，`original_name text`，`storage_key text` | 主键、去掉目录的展示名、唯一的相对存储路径 |
+| `recordings` | `content_sha256 bytea` | 文件指纹，32 字节。普通索引允许保留升级前的重复记录 |
 | `recordings` | `size_bytes bigint`，`created_at timestamptz`，`deleting_at timestamptz` | 文件字节数、录音创建时间、删除标记；有值时查询隐藏并在启动时继续清理 |
 | `tasks` | `id uuid`，`recording_id uuid`，`attempt_no integer`，`retry_of uuid` | 任务主键、录音外键、序号、直接父任务。初次处理时父任务为空 |
 | `tasks` | `status text`，`claim_id uuid` | 当前阶段和消费者领取标识，处理中任务持有，终态清空 |
@@ -390,7 +415,7 @@ data: {"task_id":"T1","status":"done","result":{"summary":"周五上线。","key
 | 模型输出为空、截断、非法 JSON 或字段不合法 | 分别记录到 `LLM_*` 错误码，任务进入 `failed`，已保存的转写保留供排查；下一个任务继续处理，无需手工重启 |
 | 提交时连接中断 | 按录音 ID 回查。若确认已提交则返回原 ID。若无法确认则保留文件并记录异常，避免误删已提交的录音 |
 
-**日志**　应用使用 `uvicorn.error` 日志，可通过响应头 `X-Request-ID` 追踪上传、重试和删除请求。启动日志包含 `asr_configured` 和 `llm_configured` / `llm_not_configured`。后台任务按 `task_id` 串联全流程，关键事件包括：`task_claimed`、`asr_started`、`asr_finished`、`task_status_changed`、`llm_request_started`、`llm_request_failed` / `llm_request_succeeded`、`task_done`、`task_failed`、`stale_write_discarded`、`claims_recovered`、`workers_started` / `workers_stopped`；Day 3 新增 `retry_requested`、`retry_created`、`retry_rejected`、`delete_requested`、`recording_marked_deleting`、`audio_deleted`、`recording_deleted`、`file_delete_failed`、`deletions_recovered`、`cleanup_file_failed`、`recording_cleaned`。日志包含任务 ID、录音 ID、父任务 ID、序号、阶段、耗时和错误码；**不记录完整转写、模型全文、原始响应体或密钥**。例如按任务查看：
+**日志**　应用使用 `uvicorn.error` 日志，可通过响应头 `X-Request-ID` 追踪上传、重试和删除请求。启动日志包含 `asr_configured` 和 `llm_configured` / `llm_not_configured`。后台任务按 `task_id` 串联全流程，关键事件包括：`upload_replayed`、`task_claimed`、`asr_started`、`asr_finished`、`task_status_changed`、`llm_request_started`、`llm_request_failed` / `llm_request_succeeded`、`task_done`、`task_failed`、`stale_write_discarded`、`claims_recovered`、`workers_started` / `workers_stopped`；Day 3 新增 `retry_requested`、`retry_created`、`retry_rejected`、`delete_requested`、`recording_marked_deleting`、`audio_deleted`、`recording_deleted`、`file_delete_failed`、`deletions_recovered`、`cleanup_file_failed`、`recording_cleaned`。日志包含任务 ID、录音 ID、父任务 ID、序号、阶段、耗时和错误码；**不记录完整转写、模型全文、原始响应体或密钥**。例如按任务查看：
 
 ```bash
 .venv/bin/python -m uvicorn backend.app.server:app --host 127.0.0.1 --port 8000 2>&1 | grep 23f94338
@@ -482,6 +507,7 @@ RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
 
 | 验证入口 | 覆盖范围 |
 |---|---|
+| [test_upload_idempotency.py](../tests/test_upload_idempotency.py) | 并发改名上传、重试后的最新状态、删除和重传、缺失文件恢复、历史库升级 |
 | [test_api.py](../tests/test_api.py) | 四种允许后缀、路径处理、缺失或空文件、扩展名伪装、50 MiB 边界、磁盘与回滚故障、任务与录音详情五状态、最新任务选择、错误结构 |
 | [test_store.py](../tests/test_store.py) | 重复初始化、外键、活动任务唯一性、完成态约束、重复后继和级联删除 |
 | [test_asr.py](../tests/test_asr.py) | Mock ASR 5～15 秒等待、0.1999/0.20 失败边界、失败仍消耗等待、缺失文件；FasterWhisperASR 参数透传、语言自动识别、模型缓存、工作线程加载与转写、依赖缺失/模型加载失败/推理失败错误码与脱敏 |
@@ -508,12 +534,12 @@ RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
 | 其他机器无法访问部署好的 API | 确认 `docker compose ps` 端口显示 `0.0.0.0:8000->8000/tcp`（未设置 `API_BIND=127.0.0.1`）；云服务器安全组和系统防火墙需放行 TCP `8000`；访问时使用服务器公网 IP 而非 `127.0.0.1` |
 | CLI 提示无法访问 ASR 服务或超时 | 确认 API 已启动；可用 `--base-url` 或环境变量 `ASR_BASE_URL` 指定其他地址。CLI 不读取 shell 代理配置，避免访问本机服务时被代理拦截 |
 | 服务已启动，访问本地地址却超时 | 若终端配置了代理，可用 `curl --noproxy 127.0.0.1 http://127.0.0.1:8000/openapi.json` 验证直连 |
-| 任务停在 `failed`，`error.code` 是 `LLM_NOT_CONFIGURED` | 填写 `.env` 中 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 后重启服务，再对失败任务调用 `POST /v1/tasks/{task_id}/retry`（或重新上传） |
-| 任务失败 `ASR_MOCK_FAILED` | 默认 Mock 后端约 20% 的随机失败，可重试接口或重新上传；日志中 `asr_finished` 后不会出现 `llm_request_started` |
+| 任务停在 `failed`，`error.code` 是 `LLM_NOT_CONFIGURED` | 填写 `.env` 中 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 后重启服务，再对失败任务调用 `POST /v1/tasks/{task_id}/retry` |
+| 任务失败 `ASR_MOCK_FAILED` | 默认 Mock 后端约 20% 的随机失败，请调用重试接口；日志中 `asr_finished` 后不会出现 `llm_request_started` |
 | 任务失败 `ASR_UNAVAILABLE` | 确认所选转写后端的依赖已安装。Whisper 需要 `INSTALL_ASR=1`，百炼需要 `ASR_BACKEND=bailian_realtime`，切换后运行 `docker compose up -d --build --wait` |
 | 任务失败 `ASR_MODEL_LOAD_FAILED` | 检查 `ASR_MODEL` 名称或本地路径、`ASR_DOWNLOAD_ROOT` 权限和 Hugging Face 网络；首次下载需要可访问模型源，离线可改用本地模型目录 |
 | 任务失败 `ASR_TRANSCRIBE_FAILED` / `ASR_EMPTY_RESULT` | 确认音频可被 FFmpeg/PyAV 解码且包含清晰语音；可调整 `ASR_MODEL`、`ASR_LANGUAGE` 或 `ASR_DEVICE` 后重试 |
-| 重试返回 `409 TASK_NOT_FAILED` / `TASK_ALREADY_RETRIED` | 只有最新且无后继的失败任务能重试；若已有后继，从错误 `details.task_id` 查询新任务。`409 SOURCE_FILE_MISSING` 表示源音频文件已不在音频目录，需重新上传 |
+| 重试返回 `409 TASK_NOT_FAILED` / `TASK_ALREADY_RETRIED` | 只有最新且无后继的失败任务能重试；若已有后继，从错误 `details.task_id` 查询新任务。`409 SOURCE_FILE_MISSING` 表示源文件丢失，可重新上传同一文件后再重试 |
 | 删除返回 `500 FILE_DELETE_FAILED` | 删除标记已保留，检查音频目录权限或磁盘后再次执行同一 `DELETE`，或重启服务触发启动补偿 |
 | 列表或详情看不到录音，删除却提示 404 | 录音仍可能处于 `deleting_at` 标记状态：普通查询已隐藏它，修复清理问题后再次 `DELETE` 请求会继续原清理流程 |
 | 摘要失败 `LLM_AUTH_FAILED` / `LLM_TIMEOUT` | 先确认模型服务地址、模型名和密钥正确，再看 `llm_request_failed` 的 `code`、`http_status` 与 `duration_ms`；不要打印密钥或完整响应体 |

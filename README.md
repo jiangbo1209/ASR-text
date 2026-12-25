@@ -17,6 +17,7 @@ docker compose up -d --build --wait
 默认用 **Mock 转写**，等待 5～15 秒，约 20% 的任务会模拟失败。摘要调用真实模型，未配置密钥时会在摘要阶段返回 `LLM_NOT_CONFIGURED`。要识别自己的录音，请先[配置阿里云百炼或 Whisper](./docs/setup.md#models)。
 
 - **试用接口**　打开 [Swagger UI](http://127.0.0.1:8000/docs)，或用 VS Code REST Client 打开 [requests.http](./requests.http)。按第 1～4 条上传、轮询、列出录音并查看结果。内置测试字节仅适用于 Mock。
+- **重复上传**　同一份录音改名或同时上传多次，服务会[按内容去重](./docs/reference.md#idempotency)，复用已有录音和最新任务。
 - **实时摘要**　上传后即可[订阅 SSE](./docs/reference.md#stream)，查看模型逐步生成的内容。交互终端自动预览一句话摘要，完成后显示完整纪要。
 - **批量处理**　在录音所在电脑运行 `./asr`，拖入文件或文件夹即可。也可[直接用 Docker 运行终端](./docs/setup.md#cli)，无需安装 Python。
 
@@ -27,7 +28,7 @@ flowchart LR
     C[客户端] -->|上传录音| A[FastAPI]
     A -->|保存文件| F[(音频卷)]
     A -->|创建录音和任务| D[(PostgreSQL)]
-    A -->|202 · 返回两个 ID| C
+    A -->|首次 202 · 复用 200| C
     D -->|领取任务| W[asyncio 后台协程]
     F --> W
     W --> T[转写] --> L[真实 LLM 摘要]
@@ -40,6 +41,6 @@ flowchart LR
 
 **服务重启后**，排队任务继续等待，转写中断会重新转写，摘要中断则复用已保存的原文。已发出的模型请求可能重复计费。
 
-**已知限制**　仅支持单实例恢复。重复上传会创建新任务，暂未提供自动退避重试和鉴权。请限制服务访问范围。
+**已知限制**　仅支持单实例恢复。暂未提供自动退避重试和鉴权。请限制服务访问范围。
 
 [部署与配置](./docs/setup.md) · [接口与错误码](./docs/reference.md#api) · [架构与取舍](./docs/architecture.md) · [验收与测试](./docs/acceptance.md)
