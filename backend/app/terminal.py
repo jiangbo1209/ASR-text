@@ -1,7 +1,10 @@
 """交互终端的路径解析和展示，不依赖服务端或模型组件。"""
 
+import json
 import os
+import re
 import shlex
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -82,3 +85,45 @@ def print_detail(detail: dict[str, Any]) -> None:
         if not result[key]:
             print("  （无）")
     print()
+
+
+class SummaryPreview:
+    """只预览 JSON 中的一句话摘要，结束后以校验过的详情为准。"""
+
+    def __init__(self):
+        self.buffer = ""
+        self.shown = ""
+        self.finished = False
+        self.redraw = sys.stdout.isatty() and os.getenv("TERM") != "dumb"
+
+    def append(self, delta: str) -> None:
+        if self.finished:
+            return
+        self.buffer += delta
+        if len(self.buffer) > 8192:
+            self.finished = True
+            return
+        match = re.search(r'"summary"\s*:\s*(?=")', self.buffer)
+        if not match:
+            return
+        tail = self.buffer[match.end() :]
+        try:
+            # 临时补上引号预览尚未闭合的字符串，转义序列不完整时等下一帧。
+            value, end = json.JSONDecoder().raw_decode(tail + '"')
+        except ValueError:
+            return
+        self.finished = end <= len(tail)
+        text = "".join(c for c in value if c.isprintable())
+        if not text or text == self.shown:
+            return
+        if self.redraw:
+            width = max(1, (shutil.get_terminal_size().columns - 18) // 2)
+            print("\r\033[K  摘要预览  " + text[-width:], end="", flush=True)
+        else:
+            prefix = "" if self.shown else "  摘要预览  "
+            print(prefix + text[len(self.shown) :], end="", flush=True)
+        self.shown = text
+
+    def close(self) -> None:
+        if self.shown:
+            print("\r\033[K" if self.redraw else "\n", end="", flush=True)

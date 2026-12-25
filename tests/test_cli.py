@@ -387,6 +387,8 @@ def test_shell_default_drag_drop_and_result(tmp_path, monkeypatch, capsys):
             return httpx.Response(202, json=UPLOAD_RESULT)
         if request.url.path == "/v1/tasks/" + UPLOAD_RESULT["task_id"]:
             return httpx.Response(200, json={**UPLOAD_RESULT, "status": next(statuses)})
+        if request.url.path.endswith("/summary/stream"):
+            return httpx.Response(404)  # 旧版本 API 继续使用轮询
         assert request.url.path == "/v1/recordings/" + DETAIL["recording_id"]
         return httpx.Response(200, json=DETAIL)
 
@@ -489,3 +491,32 @@ def test_shell_interrupt_batch_and_resume(tmp_path, monkeypatch, capsys):
     assert calls.count("/v1/recordings") == 1
     out = capsys.readouterr().out
     assert "已停止等待" in out and DETAIL["transcript"] in out
+
+
+def test_shell_stream_preview_then_validated_result(tmp_path, monkeypatch, capsys):
+    path = write_audio(tmp_path)
+    statuses = iter(["pending", "done"])
+
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(202, json=UPLOAD_RESULT)
+        if "/tasks/" in request.url.path:
+            return httpx.Response(200, json={**UPLOAD_RESULT, "status": next(statuses)})
+        if request.url.path.endswith("/summary/stream"):
+            events = [
+                ("status", {"status": "summarizing"}),
+                ("delta", {"delta": '{"summary":"今天'}),
+                ("delta", {"delta": '开会","key_points":[],"todos":[]}'}),
+                ("done", {"status": "done"}),
+            ]
+            text = "".join(
+                f"event: {kind}\ndata: " + json.dumps({"task_id": UPLOAD_RESULT["task_id"], **obj}) + "\n\n"
+                for kind, obj in events
+            )
+            return httpx.Response(200, text=text, headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json=DETAIL)
+
+    run_session(monkeypatch, handler, [str(path), "q"])
+    output = capsys.readouterr().out
+    assert "摘要预览  今天开会" in output
+    assert DETAIL["result"]["summary"] in output and "key_points" not in output

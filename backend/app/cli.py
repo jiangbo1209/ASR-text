@@ -365,16 +365,62 @@ def cmd_delete(args: argparse.Namespace, client: httpx.Client) -> int:
     return 0
 
 
+def _stream_interactive(
+    client: httpx.Client, task: dict[str, Any], deadline: float, on_status: Callable[[str], None]
+) -> None:
+    """订阅到终态或连接中断，随后由任务接口确认最终状态。"""
+    preview = terminal.SummaryPreview()
+    try:
+        path = f"/v1/recordings/{task['recording_id']}/summary/stream"
+        with client.stream("GET", path, headers={"Accept": "text/event-stream"}) as response:
+            mime = response.headers.get("content-type", "")
+            if response.status_code != 200 or not mime.startswith("text/event-stream"):
+                return
+            for line in response.iter_lines():
+                if time.monotonic() >= deadline:
+                    raise CliError("等待超时，可输入 /watch 继续查看。")
+                if not line.startswith("data:"):
+                    continue
+                data = json.loads(line[5:])
+                if not isinstance(data, dict) or data.get("task_id") != task["task_id"]:
+                    return
+                if "delta" in data:
+                    preview.append(data["delta"])
+                elif data.get("status") in TERMINAL_STATUSES or "code" in data:
+                    return
+                elif data.get("status") in terminal.STAGES:
+                    on_status(data["status"])
+    except (httpx.HTTPError, ValueError, TypeError):
+        print("\n  实时连接中断，继续查询任务。")
+    finally:
+        preview.close()
+
+
 def _watch_interactive(args: argparse.Namespace, client: httpx.Client, task_id: str) -> bool:
     print(f"  任务 ID  {task_id}", flush=True)
-    task = wait_for_task(
-        client,
-        task_id,
-        poll_interval=args.poll_interval,
-        wait_timeout=args.wait_timeout,
-        show_progress=False,
-        on_status=lambda state: print(f"  · {terminal.STAGES[state]}", flush=True),
-    )
+    deadline = time.monotonic() + args.wait_timeout
+    previous = None
+
+    def show_stage(status: str) -> None:
+        nonlocal previous
+        if status != previous:
+            if status not in terminal.STAGES:
+                raise CliError(f"无法识别的任务状态：{status}")
+            print(f"  · {terminal.STAGES[status]}", flush=True)
+            previous = status
+
+    task = _expect_json(client.get(f"/v1/tasks/{task_id}"))
+    show_stage(task["status"])
+    if task["status"] not in TERMINAL_STATUSES:
+        _stream_interactive(client, task, deadline, show_stage)
+        task = wait_for_task(
+            client,
+            task_id,
+            poll_interval=args.poll_interval,
+            wait_timeout=max(0, deadline - time.monotonic()),
+            show_progress=False,
+            on_status=show_stage,
+        )
     if task["status"] == "failed":
         error = task.get("error") or {}
         print(f"  {error.get('code', 'FAILED')}  {error.get('message', '任务失败')}")
