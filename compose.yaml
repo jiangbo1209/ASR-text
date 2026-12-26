@@ -28,6 +28,7 @@ services:
       db:
         condition: service_healthy
     environment:
+      ASR_BASE_URL: http://127.0.0.1:8000
       DB_HOST: db
       DB_PORT: "5432"
       POSTGRES_DB: "${POSTGRES_DB:-asr_text}"
@@ -49,7 +50,7 @@ services:
       LLM_API_KEY: "${LLM_API_KEY:-}"
       LLM_TIMEOUT_SECONDS: "${LLM_TIMEOUT_SECONDS:-30}"
     ports:
-      - "${API_BIND:-0.0.0.0}:${API_PORT:-8000}:8000"
+      - "${API_BIND:-0.0.0.0}:${API_PORT:-8088}:8000"
     volumes:
       - audio:/data/audio
       - models:/models

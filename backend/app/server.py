@@ -1,4 +1,5 @@
 from fastapi import FastAPI
+from fastapi.responses import RedirectResponse
 
 from backend.app.errors import install_handlers
 from backend.app.routers import recordings, tasks
@@ -12,6 +13,11 @@ def create_app() -> FastAPI:
     install_handlers(app)
     app.include_router(recordings.router, prefix="/v1")
     app.include_router(tasks.router, prefix="/v1")
+
+    @app.get("/", include_in_schema=False)
+    async def root() -> RedirectResponse:
+        return RedirectResponse(url="docs")
+
     return app
 
 

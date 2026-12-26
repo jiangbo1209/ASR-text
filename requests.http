@@ -9,7 +9,7 @@
 # 整行换成 < ./meeting.wav 并将可用音频放在此文件旁，filename 后缀也要匹配。
 # 未配置 LLM 时，转写成功后摘要阶段自动重试 3 次（1/2/4 秒）再进入 failed，错误码为 LLM_NOT_CONFIGURED。
 # 重新执行第 1 条会更新 upload 引用。第 8 条会删除该次上传及其全部任务。
-@baseUrl = http://127.0.0.1:8000
+@baseUrl = http://127.0.0.1:8088
 
 ### 1. 首次上传预期 202 + pending。相同内容返回 200 和已有任务状态
 # @name upload

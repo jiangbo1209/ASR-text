@@ -353,7 +353,7 @@ def test_cli_missing_file_network_error_and_base_url(tmp_path, capsys, monkeypat
     assert "ASR_BASE_URL" in err
 
     monkeypatch.delenv("ASR_BASE_URL", raising=False)
-    assert cli._resolve_base_url(None) == "http://127.0.0.1:8000"
+    assert cli._resolve_base_url(None) == "http://127.0.0.1:8088"
     assert cli._resolve_base_url("127.0.0.1:9000/") == "http://127.0.0.1:9000"
     monkeypatch.setenv("ASR_BASE_URL", "https://example.test/")
     assert cli._resolve_base_url(None) == "https://example.test"

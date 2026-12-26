@@ -13,7 +13,7 @@ import httpx
 
 from backend.app import terminal
 
-DEFAULT_BASE_URL = "http://127.0.0.1:8000"
+DEFAULT_BASE_URL = "http://127.0.0.1:8088"
 TERMINAL_STATUSES = {"done", "failed"}
 
 

@@ -29,6 +29,13 @@ def assert_error(response, status, code):
     assert response.headers["X-Request-ID"] == err["request_id"]
 
 
+async def test_root_opens_swagger_without_adding_business_endpoint(client):
+    response = await client.get("/", follow_redirects=True)
+    assert response.url.path == "/docs"
+    assert response.status_code == 200 and "SwaggerUIBundle" in response.text
+    assert "/" not in (await client.get("/openapi.json")).json()["paths"]
+
+
 async def assert_empty(pool, directory):
     assert await pool.fetchval("SELECT count(*) FROM recordings") == 0
     assert await pool.fetchval("SELECT count(*) FROM tasks") == 0
