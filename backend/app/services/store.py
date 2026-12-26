@@ -112,6 +112,8 @@ async def list_recordings(
         total = await conn.fetchval(
             "SELECT count(*) FROM recordings WHERE deleting_at IS NULL"
         )
+        if offset >= total:
+            return total, []
         rows = await conn.fetch(
             """SELECT r.id AS recording_id, r.original_name, r.size_bytes, r.created_at,
                       latest.task_id, latest.attempt_no, latest.status

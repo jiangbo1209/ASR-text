@@ -156,3 +156,11 @@ async def test_store_list_recordings_isolated_transaction(client, pool):
     assert total == 1
     assert len(rows) == 1
     assert rows[0]["original_name"] == "one.wav"
+
+
+async def test_very_large_page_is_empty_not_database_error(client, pool):
+    await add_recording(pool, "one.wav", BASE_TIME)
+    page = 10**20
+    response = await client.get(f"/v1/recordings?page={page}&page_size=100")
+    assert response.status_code == 200
+    assert response.json() == {"page": page, "page_size": 100, "total": 1, "items": []}
