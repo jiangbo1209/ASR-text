@@ -124,6 +124,14 @@ class SummaryPreview:
             print(prefix + text[len(self.shown) :], end="", flush=True)
         self.shown = text
 
+    def reset(self) -> None:
+        """自动重试会生成全新片段，丢弃上一次未完成的预览。"""
+        self.close()
+        self.buffer = ""
+        self.shown = ""
+        self.finished = False
+
     def close(self) -> None:
         if self.shown:
             print("\r\033[K" if self.redraw else "\n", end="", flush=True)
+            self.shown = ""

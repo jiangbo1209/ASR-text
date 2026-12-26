@@ -522,6 +522,38 @@ def test_shell_stream_preview_then_validated_result(tmp_path, monkeypatch, capsy
     assert DETAIL["result"]["summary"] in output and "key_points" not in output
 
 
+def test_shell_stream_resets_preview_on_auto_retry(tmp_path, monkeypatch, capsys):
+    path = write_audio(tmp_path)
+    statuses = iter(["pending", "done"])
+
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(202, json=UPLOAD_RESULT)
+        if "/tasks/" in request.url.path:
+            return httpx.Response(200, json={**UPLOAD_RESULT, "status": next(statuses)})
+        if request.url.path.endswith("/summary/stream"):
+            events = [
+                ("status", {"status": "summarizing"}),
+                ("delta", {"delta": '{"summary":"旧片段'}),
+                ("retry", {"status": "summarizing", "auto_retry_count": 1}),
+                ("delta", {"delta": '{"summary":"新片段","key_points":[],"todos":[]}'}),
+                ("done", {"status": "done"}),
+            ]
+            text = "".join(
+                f"event: {kind}\ndata: " + json.dumps({"task_id": UPLOAD_RESULT["task_id"], **obj}) + "\n\n"
+                for kind, obj in events
+            )
+            return httpx.Response(200, text=text, headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json=DETAIL)
+
+    run_session(monkeypatch, handler, [str(path), "q"])
+    output = capsys.readouterr().out
+    assert "摘要预览  旧片段\n" in output
+    assert "摘要预览  新片段" in output
+    assert "旧片段新片段" not in output
+    assert DETAIL["result"]["summary"] in output
+
+
 def test_cli_upload_replay_keeps_json_clean(tmp_path, capsys):
     path = write_audio(tmp_path)
     result = {**UPLOAD_RESULT, "status": "done"}

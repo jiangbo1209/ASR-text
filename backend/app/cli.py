@@ -379,15 +379,24 @@ def _stream_interactive(
             mime = response.headers.get("content-type", "")
             if response.status_code != 200 or not mime.startswith("text/event-stream"):
                 return
+            event = ""
             for line in response.iter_lines():
                 if time.monotonic() >= deadline:
                     raise CliError("等待超时，可输入 /watch 继续查看。")
+                if line.startswith("event:"):
+                    event = line[6:].strip()
+                    continue
                 if not line.startswith("data:"):
                     continue
                 data = json.loads(line[5:])
                 if not isinstance(data, dict) or data.get("task_id") != task["task_id"]:
                     return
-                if "delta" in data:
+                kind, event = event, ""
+                if kind == "retry":
+                    preview.reset()
+                    if data.get("status") in terminal.STAGES:
+                        on_status(data["status"])
+                elif "delta" in data:
                     preview.append(data["delta"])
                 elif data.get("status") in TERMINAL_STATUSES or "code" in data:
                     return
