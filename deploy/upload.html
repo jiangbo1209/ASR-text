@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ASR-text · 录音转文字</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#182b31;--muted:#586d71;--teal:#006c61;--border:#d5e2de}
+body{margin:0;background:#f5f8f6;color:var(--ink);font:16px/1.65 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+header,main{width:min(700px,91%);margin:auto}
+header{display:flex;align-items:center;gap:11px;padding:28px 0 20px;font-size:20px;font-weight:750;letter-spacing:-.6px}
+header svg{background:var(--teal);border-radius:11px;padding:6px;color:white}
+a,button{color:var(--teal);font:inherit;cursor:pointer}
+a{margin-left:auto;font-size:14px;font-weight:550;text-decoration:none}
+a:hover{text-decoration:underline}
+main{padding:30px 0 60px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(31px,6vw,42px);letter-spacing:-1px;line-height:1.3}
+p{color:var(--muted)}
+.intro{margin:10px 0 26px}
+section{background:white;border:1px solid var(--border);border-radius:22px;padding:clamp(16px,4vw,30px);box-shadow:0 8px 28px #15392c08}
+#drop{position:relative;display:grid;justify-items:center;gap:6px;background:#f3faf7;border:1.5px dashed #88b6a9;border-radius:14px;padding:34px 12px;text-align:center}
+#drop:hover,#drop:focus-within,#drop.over{background:#e2f5ee;border-color:var(--teal)}
+input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+#name{max-width:100%;overflow-wrap:anywhere;font-size:18px}
+#drop svg{color:var(--teal);margin-bottom:10px}
+small{color:var(--muted);font-size:14px}
+button{border:0;background:none;border-radius:11px;font-weight:650;padding:9px 12px}
+button:hover{background:#e4f3ee}
+#start{background:var(--teal);color:white;width:100%;padding:13px;margin-top:20px}
+#start:hover{background:#00584e}
+:disabled{opacity:.62;cursor:default}
+#progress{margin-top:18px;text-align:center;font-weight:550;color:var(--teal)}
+#progress.error,#remove{color:#a63729}
+#progress.busy:before{content:"";display:inline-block;width:12px;height:12px;border:2px solid #bfdbd4;border-top-color:var(--teal);border-radius:50%;animation:spin .8s linear infinite;vertical-align:-2px;margin-right:9px}
+@keyframes spin{to{transform:rotate(1turn)}}
+#result{margin-top:22px;overflow-wrap:anywhere}
+h2{font-size:18px;margin-bottom:6px}
+h2:not(:first-child){border-top:1px solid var(--border);margin-top:20px;padding-top:20px}
+ul{margin:4px 0;padding-left:22px}
+li::marker{color:var(--teal)}
+#summary{font-size:18px;color:var(--teal);font-weight:600}
+#text{white-space:pre-wrap;color:var(--ink)}
+footer{margin:18px 3px;color:var(--muted);font-size:13px}
+nav{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-top:14px;font-size:14px}
+[hidden],nav:empty{display:none}
+@media(max-width:500px){main{padding-top:14px}header{padding-top:19px}.intro{font-size:15px}#drop{padding:25px 8px}}
+</style>
+</head>
+<body>
+<header>
+<svg aria-hidden="true" width="36" height="36" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 10v4m4.5-8v12M12 2v20m4.5-15v10M21 10v4"/></svg>
+ASR-text <a href="docs">API 文档 ↗</a>
+</header>
+<main>
+<h1>录音转文字</h1>
+<p class="intro">上传录音，自动生成原文、摘要、要点和待办。</p>
+<section>
+<label id="drop">
+<svg width="174" height="58" viewBox="0 0 174 58" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" aria-hidden="true">
+<path opacity=".45" d="M3 28v2m7-7v12m7-17v22m7-16v10m126-11v12m7-18v24m7-17v10m7-6v2"/>
+<path d="M31 16v26m7-34v42m7-29v16m7-22v28m7-19v10m7-14v18m7-26v34m7-30v26m7-38v50m7-44v38m7-27v16m7-13v10m7-17v24m7-27v30m7-34v38m7-29v20m7-15v10"/>
+</svg>
+<strong id="name">点击选择录音，或拖放到这里</strong>
+<small id="size">WAV、MP3、M4A、AAC · 最大 50 MiB</small>
+<input id="file" type="file" aria-label="选择录音" accept=".wav,.mp3,.m4a,.aac">
+</label>
+<button id="start">选择录音</button>
+<p role="status" id="progress" hidden></p>
+</section>
+<section id="result" hidden>
+<h2>一句话摘要</h2><p id="summary"></p>
+<h2>要点</h2><ul id="points"></ul>
+<h2>待办</h2><ul id="todos"></ul>
+<h2>转写原文</h2><p id="text"></p>
+</section>
+<nav hidden id="actions">
+<button id="copy" hidden>复制结果</button>
+<button id="remove">删除录音及结果</button>
+</nav>
+<footer>录音将发送至阿里云百炼转写，转写文本交由摘要模型处理。请仅上传获准分享的内容。文件与结果保存在服务端，使用后可在本页删除。</footer>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const file = el('file'), start = el('start'), progress = el('progress'), drop = el('drop');
+const stages = {pending:'排队中',transcribing:'正在转写，耗时通常接近录音时长',summarizing:'正在生成摘要'};
+let audio, current, busy = false;
+function status(message, style='') {
+  progress.textContent = message;
+  progress.className = style;
+  progress.hidden = !message;
+}
+function select(item) {
+  if (!item || busy) return;
+  if (!/\.(wav|mp3|m4a|aac)$/i.test(item.name) || !item.size || item.size > 50*1024*1024) {
+    file.value = '';
+    return status('请选择非空且不超过 50 MiB 的 WAV、MP3、M4A 或 AAC 文件。','error');
+  }
+  audio = item;
+  current = null;
+  el('actions').hidden = el('result').hidden = true;
+  el('name').textContent = audio.name;
+  el('size').textContent = (audio.size/1048576).toFixed(2)+' MiB · 点击重新选择';
+  start.textContent = '开始转写';
+  status('');
+}
+file.onchange = () => select(file.files[0]);
+drop.ondragover = e => {e.preventDefault();drop.classList.add('over')};
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => {e.preventDefault();drop.classList.remove('over');select(e.dataTransfer.files[0])};
+async function request(path, options={}) {
+  const response = await fetch('v1/'+path, options);
+  if (response.status === 204) return;
+  if (response.status === 429) throw Error('提交过于频繁，请稍后再试。');
+  const data = await response.json().catch(()=>null);
+  if (!response.ok || !data) throw Error(data?.error?.message || '暂时无法连接服务，请稍后再试。');
+  return data;
+}
+function render(data) {
+  el('text').textContent = data.transcript;
+  el('summary').textContent = data.result.summary;
+  for (const [id,items] of [['points',data.result.key_points],['todos',data.result.todos]]) {
+    el(id).replaceChildren(...(items.length ? items : ['暂无']).map(value => {
+      const li = document.createElement('li');
+      li.textContent = value;
+      return li;
+    }));
+  }
+  el('copy').textContent = '复制结果';
+  el('result').hidden = el('copy').hidden = false;
+}
+start.onclick = async () => {
+  if (!audio) return file.click();
+  if (busy) return;
+  busy = true;
+  file.disabled = start.disabled = el('remove').disabled = true;
+  el('result').hidden = el('copy').hidden = true;
+  status('正在上传','busy');
+  start.textContent = '处理中…';
+  try {
+    const body = new FormData();
+    body.append('file',audio);
+    current = await request('recordings',{method:'POST',body});
+    el('actions').hidden = false;
+    if (current.status === 'failed') {
+      current = await request('tasks/'+current.task_id+'/retry',{method:'POST'});
+    }
+    while (true) {
+      const task = await request('tasks/'+current.task_id);
+      if (task.status === 'failed') throw Error(task.error.message);
+      if (task.status === 'done') break;
+      status(stages[task.status]+'，请保持页面打开。','busy');
+      await new Promise(resolve => setTimeout(resolve,2200));
+    }
+    render(await request('recordings/'+current.recording_id));
+    status('处理完成');
+    start.textContent = '选择另一段录音';
+    audio = null;
+    file.value = '';
+  } catch (err) {
+    status(err.message+' 可重新提交同一文件。','error');
+    start.textContent = '重新提交';
+  } finally {
+    busy = false;
+    file.disabled = start.disabled = el('remove').disabled = false;
+  }
+};
+el('copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(el('result').innerText);
+    el('copy').textContent = '已复制';
+  } catch {status('无法访问剪贴板，请手动选中结果复制。','error')}
+};
+el('remove').onclick = async () => {
+  if (!current || busy || !confirm('确定删除服务器上的这段录音和处理结果吗？')) return;
+  busy = true;
+  start.disabled = file.disabled = el('remove').disabled = true;
+  try {
+    await request('recordings/'+current.recording_id,{method:'DELETE'});
+    location.reload();
+  } catch (err) {
+    busy = false;
+    start.disabled = file.disabled = el('remove').disabled = false;
+    status(err.message,'error');
+  }
+};
+</script>
+</body>
+</html>

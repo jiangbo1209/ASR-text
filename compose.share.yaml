@@ -1,0 +1,36 @@
+# 配合 compose.yaml 使用。演示服务独立建库、存储录音，不发布主机端口。
+name: asr-share
+services:
+  db:
+    restart: "no"
+  api:
+    restart: "no"
+    ports: !reset []
+    image: asr-text-api:latest
+    build: !reset null
+    environment:
+      ASR_BACKEND: bailian_realtime
+      ASR_API_KEY: "${ASR_API_KEY:?Set ASR_API_KEY in .env}"
+      LLM_API_KEY: "${LLM_API_KEY:?Set LLM_API_KEY in .env}"
+      WORKER_CONCURRENCY: "1"
+    command: ["uvicorn", "backend.app.server:app", "--host", "0.0.0.0", "--port", "8000",
+              "--root-path", "/${SHARE_PATH:?Set SHARE_PATH in .env}", "--no-access-log"]
+  gateway:
+    image: nginx:alpine
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      SHARE_PATH: "${SHARE_PATH:?Set SHARE_PATH in .env}"
+      NGINX_ENVSUBST_FILTER: "^SHARE_PATH$$"
+    volumes:
+      - ./deploy/upload.html:/usr/share/nginx/html/upload.html:ro
+      - ./deploy/share.conf.template:/etc/nginx/templates/default.conf.template:ro
+    networks: [default, edge]
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://gateway:8088"]
+    depends_on: [gateway]
+    networks: [edge]
+networks:
+  edge:

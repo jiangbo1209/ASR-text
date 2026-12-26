@@ -1,0 +1,41 @@
+# 单个演示实例共享写入限额。查询和 SSE 不消耗上传配额。
+map $request_method $write_key {
+    GET     "";
+    HEAD    "";
+    OPTIONS "";
+    default "demo";
+}
+map "$request_method:$uri" $hide_list {
+    default 0;
+    ~^(GET|HEAD):/[^/]+/v1/recordings/?$ 1;
+}
+limit_req_zone $write_key zone=writes:1m rate=3r/m;
+server {
+    listen 8088;
+    server_tokens off;
+    absolute_redirect off;
+    access_log off;
+    client_max_body_size 51m;
+    add_header Referrer-Policy no-referrer always;
+    add_header Cache-Control "no-store" always;
+    location / { return 404; }
+    location = /${SHARE_PATH} { return 302 /${SHARE_PATH}/; }
+    location = /${SHARE_PATH}/ {
+        root /usr/share/nginx/html;
+        try_files /upload.html =404;
+        default_type text/html;
+        charset utf-8;
+    }
+    location ^~ /${SHARE_PATH}/ {
+        # 不向访客公开其他人的录音列表。上传后凭随机 ID 查询和删除。
+        if ($hide_list) { return 403; }
+        limit_req zone=writes burst=5 nodelay;
+        limit_req_status 429;
+        proxy_pass http://api:8000/;
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_read_timeout 120s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}
