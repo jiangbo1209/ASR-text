@@ -23,7 +23,7 @@ flowchart LR
     B -->|SSE| C
     L --> V["解析 JSON 与校验三字段"]
     V -->|完整摘要与 done 一起提交| DB
-    W -->|转写或摘要异常| DB
+    W -->|转写或摘要异常：1/2/4 秒退避，最多重试 3 次| DB
 ```
 
 ## 为什么选择 PostgreSQL 和 asyncio
@@ -40,6 +40,7 @@ flowchart LR
 | 可切换 ASR 后端 | Mock 精确模拟 5～15 秒等待与 20% 失败；faster-whisper 在本地懒加载模型并缓存，百炼通过 WebSocket 接收音频并返回转写原文 | [asr.py](../backend/app/services/asr.py)、[bailian.py](../backend/app/services/bailian.py) |
 | 真实摘要适配器 | 单个 HTTPX 客户端；总超时覆盖全过程；区分超时、连接、鉴权、限流、上游和格式异常 | [llm.py](../backend/app/services/llm.py)、[prompts.py](../backend/app/templates/prompts.py) |
 | 条件写回与领取标识 | 每次领取生成新 `claim_id`；写回校验任务、领取标识、期望状态和录音未在删除中 | [pipeline.py](../backend/app/services/pipeline.py)、[store.py](../backend/app/services/store.py) |
+| 自动退避重试 | 转写或摘要失败后保留阶段、释放领取并写入计数与 `next_retry_at`；按 1、2、4 秒指数退避，到期后才可重新领取，计数跨重启保留 | [pipeline.py](../backend/app/services/pipeline.py)、[store.py](../backend/app/services/store.py)、[003_auto_retry.sql](../sql/003_auto_retry.sql) |
 | 分页与最新任务 | 只读事务内统计总数并分页；`LATERAL` 取每条录音最新任务，按时间与 ID 稳定排序 | [store.py](../backend/app/services/store.py)、[recordings.py](../backend/app/routers/recordings.py) |
 | 失败重试防重 | 事务先锁录音行再锁父任务行，检查状态与后继；`retry_of` 唯一约束兜底 | [tasks.py](../backend/app/services/tasks.py)、[store.py](../backend/app/services/store.py) |
 | 删除标记与补偿 | 先提交 `deleting_at`，再删除文件并级联删除任务；失败保留标记，下次删除或启动时继续清理 | [recordings.py](../backend/app/services/recordings.py)、[startup.py](../backend/app/startup.py) |
@@ -48,7 +49,7 @@ flowchart LR
 
 [后台协程](../backend/app/services/pipeline.py)负责调用模型。每个任务在内存中共享一份[增量缓存](../backend/app/services/summary_stream.py)，每个订阅者单独记录已读位置。协程只追加内容并唤醒订阅者，不等待客户端读取。模型输出上限为 262,144 个字符，避免无限累积。最后一个生产者和订阅者释放引用后，缓存随之释放。
 
-任务领取、阶段切换和结束时通知订阅者刷新数据库状态。连接空闲时每两秒检查一次，不持有长期数据库事务。摘要完整且校验成功、数据库写入提交后才发送 `done`。进程重启会丢弃预览，恢复任务时从已保存的原文重新生成摘要。该设计适用单实例，横向扩展时需要跨进程广播和独立的任务恢复协调机制。详见[事件协议](./reference.md#stream)。
+任务领取、阶段切换和结束时通知订阅者刷新数据库状态。连接空闲时每两秒检查一次，不持有长期数据库事务。摘要完整且校验成功、数据库写入提交后才发送 `done`。摘要失败并安排自动重试时，清空内存片段并递增 `generation`，向在线订阅者发送 `retry` 事件（含 `status`、`auto_retry_count`），让客户端丢弃旧草稿后再接收下一次尝试的 `delta`；不会把两次尝试的片段拼接。进程重启会丢弃预览，恢复任务时从已保存的原文重新生成摘要。该设计适用单实例，横向扩展时需要跨进程广播和独立的任务恢复协调机制。详见[事件协议](./reference.md#stream)。
 
 <a id="data"></a>
 ## 录音、任务与重试
@@ -73,6 +74,8 @@ erDiagram
         uuid retry_of FK
         text status
         uuid claim_id
+        int auto_retry_count
+        timestamptz next_retry_at
         text transcript
         jsonb summary_json
     }
@@ -80,7 +83,7 @@ erDiagram
 
 一份录音只有一个文件，可以有多次处理记录。第一次上传得到录音 R 和任务 T1。若 T1 失败，重试时创建 T2，沿用 R 的文件并记录 `retry_of = T1`。录音列表仍只显示一行，最新状态取 T2。再次请求重试 T1 会得到 HTTP 409，响应的 `error.details.task_id` 指向 T2。
 
-图中列出主要字段。[完整表结构](./reference.md#schema) 包含失败原因、时间戳和索引说明。应用启动时按顺序执行[初始化 SQL](../sql/001_init.sql) 和[内容指纹迁移](../sql/002_upload_hash.sql)。
+自动重试不创建新任务，而是在同一任务上记录 `auto_retry_count` 与 `next_retry_at`，等待期间释放 `claim_id`。图中列出主要字段。[完整表结构](./reference.md#schema) 包含失败原因、时间戳和索引说明。应用启动时按顺序执行[初始化 SQL](../sql/001_init.sql)、[内容指纹迁移](../sql/002_upload_hash.sql)和[自动重试迁移](../sql/003_auto_retry.sql)。
 
 ## 上传幂等如何处理并发
 
@@ -99,9 +102,9 @@ erDiagram
 | 重启前的状态 | 恢复行为 |
 |---|---|
 | `pending` | 留在队列中，等待消费者领取 |
-| `transcribing` | 重新转写同一份文件 |
-| `summarizing` | 复用已保存的转写文本，再次请求摘要。若上一次已发出请求，可能重复计费 |
-| `done`、`failed` | 保留结果或错误信息，不自动重跑 |
+| `transcribing` | 重新转写同一份文件；若处于自动重试等待期，保留计数和到期时间，到期前不领取 |
+| `summarizing` | 复用已保存的转写文本，再次请求摘要。若上一次已发出请求，可能重复计费；自动重试等待期同样跨重启保留 |
+| `done`、`failed` | 保留结果或错误信息，不自动重跑；失败后可手动重试创建新任务 |
 | 录音正在删除 | 继续清理文件与关联数据，删除标记生效期间不再领取该录音的任务 |
 
 磁盘操作与 PostgreSQL 无法共享一个事务。明确回滚时，上传服务尝试删除本次文件。如果提交时断线，会先回查数据库。无法确认是否已提交时保留文件，避免误删。详见[故障处理与日志](./reference.md#recovery)。
@@ -114,6 +117,8 @@ erDiagram
 - **百炼转写**　音频按播放速度发送至云端，可能产生费用。连续发言跨越分段边界时可能切断词句。
 - **文件校验边界**：只校验非空、大小和扩展名，不解析音频编码；内容完全相同才会复用。改变容器元数据或重新编码可能改变文件字节。
 - **单实例假设**：启动恢复和删除补偿假设单实例执行，不要多副本共用同一数据库。
-- **清理与增强能力**：不会扫描未关联的孤立文件或旧临时文件；自动退避重试和鉴权尚未实现。
+- **清理与增强能力**：不会扫描未关联的孤立文件或旧临时文件；鉴权尚未实现。
+- **自动重试边界**：转写和摘要阶段的任何异常都会自动重试，包括未配置模型、鉴权失败、非法 JSON、源文件缺失等确定性错误，每阶段共尝试 4 次，退避合计 7 秒，另加处理与排队时间，耗尽后才进入 `failed`。退避固定为 1、2、4 秒，无抖动、不解析上游 `Retry-After`，常量只能改代码调整。转写和摘要各自最多重试 3 次（每阶段最多 4 次调用）；超时场景可能已经发出请求，重试将重复调用真实 ASR 或摘要模型并计费。
+- **重试可观测性与等待操作**：公开接口不增加重试次数字段，等待期间只显示原阶段，手动重试返回 409 `TASK_NOT_FAILED`；仅日志 `task_retry_scheduled` / `task_retry_exhausted` 和 SSE `retry` 事件可观察。SSE 客户端需处理 `retry` 并丢弃旧草稿。
 - **公网部署**：已支持一条命令对外监听，但仓库不包含预置的公网实例地址；需在自有服务器执行启动命令并放行 `8000` 端口。按题目要求未实现鉴权，公网部署时请通过安全组或防火墙控制访问来源。
-- **后台任务写入失败**：如果写入失败状态连续三次报错，当前消费协程会退出。默认只有一个消费者，此时后续任务可能一直排队。检查日志中的 `task_failed_write_error` 和 `worker_stopped`，待数据库恢复后重启 API。
+- **数据库写入中断**　连接中断、超时或事务冲突时，协程保留已有结果，只重试数据库写入，间隔从 0.2 秒倍增至最多 3 秒。数据库长时间不可用时，该协程会持续等待。若其他错误导致连失败状态也无法保存，日志会记录 `worker_process_error`，其他任务继续处理。修复故障后重启 API 可恢复该任务。

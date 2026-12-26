@@ -108,7 +108,7 @@ asr retry "<task_id>" --wait
 | 23 | 订阅[流式摘要](#stream) | 第 1 条成功后立即执行，在删除录音前订阅。若客户端缓冲，请改用下方 curl 示例 |
 | 24 | 检查[上传幂等](#idempotency) | 紧接第 1 条执行，文件名不同、内容相同，检查返回 200 和同一组 ID |
 
-默认 Mock 转写可直接使用内置测试字节。真实转写时，将第 1 条请求里的 `upload-test-payload` 整行替换为 `< ./meeting.wav`，把音频放在调试文件旁。若服务未配置真实 LLM，转写成功后会得到 `LLM_NOT_CONFIGURED`，可用来验证失败重试。请逐条执行，避免轮询结束前误触清理操作。
+默认 Mock 转写可直接使用内置测试字节。真实转写时，将第 1 条请求里的 `upload-test-payload` 整行替换为 `< ./meeting.wav`，把音频放在调试文件旁。若服务未配置真实 LLM，转写成功后摘要阶段会自动重试 3 次再得到 `LLM_NOT_CONFIGURED`，可用来验证自动重试与手动重试。请逐条执行，避免轮询结束前误触清理操作。
 
 ### 接口索引
 
@@ -153,11 +153,13 @@ data: {"task_id":"T1","status":"done","result":{"summary":"周五上线。","key
 |---|---|
 | `status` | 显示当前阶段，可能是 `pending`、`transcribing` 或 `summarizing` |
 | `delta` | 按顺序拼接 `data.delta`。内容是 JSON 文本片段，可能包含未闭合的引号，仅用于预览 |
+| `retry` | 摘要失败并已安排自动重试。`data` 含 `status` 和 `auto_retry_count`（1～3），清空当前草稿；任务 ID 不变，等待退避后再次输出的 `delta` 从头开始 |
 | `done` | 用 `data.result` 替换草稿。结果通过三字段校验并已入库，与详情一致 |
-| `failed` | 丢弃草稿，查看 `data.error.stage`、`code`、`message`。重试创建新任务后重新订阅 |
+| `failed` | 自动重试耗尽后发出；丢弃草稿，查看 `data.error.stage`、`code`、`message`。手动重试创建新任务后重新订阅 |
 | `deleted` | 录音已删除，停止等待并清除预览 |
 
 - 浏览器使用 `EventSource` 时，监听上述具名事件，在 `done`、`failed` 或 `deleted` 时调用 `.close()` 避免自动重连。空闲时约每 10 秒发送一条注释保活。反向代理需关闭响应缓冲。
+- 摘要阶段失败并安排自动重试时，服务清空进程内片段并递增缓存代次，只向在线订阅者发送一次 `retry`；重连时若任务仍在等待或已开始下一次摘要，会按当前阶段补发已有片段，不会混合上一次的旧草稿。
 - 订阅只观察连接建立时的最新任务。多人同时订阅、断开和重连不会发起额外的模型请求。重连前清空旧草稿，进行中任务会从头补发本次生成的片段，不支持按 `Last-Event-ID` 续传。
 - 已结束的任务只返回终态。无效 ID 和不存在的录音在建立流前分别返回 400 和 404。网络意外中断时可通过任务接口确认状态，交互终端会回退到轮询。
 - 仅转发上游 `delta.content`，不转发推理过程。若兼容服务忽略流式参数并直接返回完整 JSON，仍会校验并保存结果，但没有逐段预览。上游主动拒绝请求时沿用模型错误处理。
@@ -216,6 +218,8 @@ curl -i -F 'file=@meeting.wav' http://127.0.0.1:8000/v1/recordings
 
 `attempt_no` 是该录音的处理序号，从 1 开始。任务到达终态后，`status` 为 `done` 或 `failed`；失败任务的查询仍是 HTTP 200，由 `error` 表达任务失败，不会让查询接口返回 500。
 
+**自动重试**　`transcribing` 或 `summarizing` 阶段发生错误时不会立即进入 `failed`。系统保持当前阶段与任务 ID，释放领取标记，并在数据库中安排下一次尝试：第 1～3 次重试分别等待 **1、2、4 秒**（指数退避），最多重试 **3 次**，即每个阶段最多执行 4 次。耗尽后才把最后一次错误写入 `failed_stage`、`error_code`、`error_message`，状态变为 `failed`。计数与 `next_retry_at` 持久化在 PostgreSQL，服务重启后继续等待；进入 `summarizing` 时计数归零，因此转写和摘要各自拥有 3 次重试预算。等待期间查询接口只显示原阶段，不暴露重试次数或下次时间；等待中的任务调用手动重试返回 `409 TASK_NOT_FAILED`。当前实现对阶段内所有异常统一重试，不区分瞬时故障与确定性错误。
+
 ```json
 {
   "task_id": "22222222-2222-4222-8222-222222222222",
@@ -252,7 +256,8 @@ curl -i -F 'file=@meeting.wav' http://127.0.0.1:8000/v1/recordings
 
 ### `POST /v1/tasks/{task_id}/retry`　重试失败任务
 
-路径参数使用失败任务的 **`task_id`**，无请求体。只有状态为 `failed`、属于未删除录音、仍是最新任务且没有直接后继的任务可以重试。成功返回 **HTTP 202 Accepted**，创建新的 `pending` 任务，旧任务的失败状态和原因保持不变；新任务从转写阶段重新执行，沿用同一份音频文件。
+- 自动重试沿用原任务记录，不创建新任务；上方自动重试耗尽后任务才是 `failed`，此时才可调用本接口。手动创建的新任务从 `pending` 开始，自动重试计数为 0。
+- 路径参数使用失败任务的 **`task_id`**，无请求体。只有状态为 `failed`、属于未删除录音、仍是最新任务且没有直接后继的任务可以重试。成功返回 **HTTP 202 Accepted**，创建新的 `pending` 任务，旧任务的失败状态和原因保持不变；新任务从转写阶段重新执行，沿用同一份音频文件。
 
 ```json
 {
@@ -371,7 +376,7 @@ curl -i -F 'file=@meeting.wav' http://127.0.0.1:8000/v1/recordings
 <a id="schema"></a>
 ## 3. 表结构与一致性
 
-一份音频对应一条 `recordings` 记录。每次处理对应一条 `tasks` 记录，后续重试会新增任务并保留历史。完整约束及索引见 [001_init.sql](../sql/001_init.sql) 和 [002_upload_hash.sql](../sql/002_upload_hash.sql)。
+一份音频对应一条 `recordings` 记录。每次处理对应一条 `tasks` 记录，后续手动重试会新增任务并保留历史。完整约束及索引见 [001_init.sql](../sql/001_init.sql)、[002_upload_hash.sql](../sql/002_upload_hash.sql) 和 [003_auto_retry.sql](../sql/003_auto_retry.sql)。
 
 | 表 | 字段与类型 | 用途 |
 |---|---|---|
@@ -380,8 +385,9 @@ curl -i -F 'file=@meeting.wav' http://127.0.0.1:8000/v1/recordings
 | `recordings` | `size_bytes bigint`，`created_at timestamptz`，`deleting_at timestamptz` | 文件字节数、录音创建时间、删除标记；有值时查询隐藏并在启动时继续清理 |
 | `tasks` | `id uuid`，`recording_id uuid`，`attempt_no integer`，`retry_of uuid` | 任务主键、录音外键、序号、直接父任务。初次处理时父任务为空 |
 | `tasks` | `status text`，`claim_id uuid` | 当前阶段和消费者领取标识，处理中任务持有，终态清空 |
+| `tasks` | `auto_retry_count integer`，`next_retry_at timestamptz` | 当前阶段的自动重试次数（0～3）和退避到期时间。等待期间 `claim_id` 为空，到期后才可再次领取；进入 `summarizing` 时计数清零，终态清空下次时间 |
 | `tasks` | `transcript text`，`summary_json jsonb` | 转写文本和摘要。摘要失败仍保留已保存的转写供排查；`done` 时摘要须含字符串 `summary` 及数组 `key_points`、`todos` |
-| `tasks` | `failed_stage`、`error_code`、`error_message`，均为 text | 仅失败任务填写，保留失败前阶段、错误码和消息 |
+| `tasks` | `failed_stage`、`error_code`、`error_message`，均为 text | 仅失败任务填写，保留重试耗尽后的阶段、错误码和消息 |
 | `tasks` | `started_at`、`finished_at` 及各时间戳 | 首次领取记录开始时间，完成或失败记录结束时间，每次变更刷新 `updated_at` |
 
 **数据库保证的约束**
@@ -390,32 +396,37 @@ curl -i -F 'file=@meeting.wav' http://127.0.0.1:8000/v1/recordings
 - `(recording_id, attempt_no)` 唯一。同一录音可以有多条历史任务，部分唯一索引 `uq_tasks_active` 限制最多一条处于排队、转写或摘要阶段。
 - `retry_of` 唯一且通过复合外键指向同一录音的任务，可防止同一父任务产生多个后继。
 - 检查约束保证：`transcribing`/`summarizing` 之外的阶段不能持有 `claim_id`；`summarizing` 及 `done` 必须有非空转写；只有 `done` 才有 `summary_json`；`failed` 必填失败阶段与原因，终态必有结束时间。
-- `ix_tasks_ready` 支持消费者按入队时间查找未领取任务；`ix_recordings_recent` 支持录音按创建时间倒序分页。
+- `auto_retry_count` 限定在 0～3；`next_retry_at` 仅可在 `pending`、`transcribing`、`summarizing` 状态非空。
+- `ix_tasks_ready` 支持消费者按入队时间查找未领取任务；`ix_tasks_retry_due` 是 `next_retry_at` 的部分索引；`ix_recordings_recent` 支持录音按创建时间倒序分页。
+- 迁移 `003_auto_retry.sql` 可重复执行，为已有库添加自动重试字段与索引；历史 `failed` 任务保持原状，新任务计数从 0 开始。
 
-**写回顺序**　消费者在事务里先锁未删除的录音行（`FOR SHARE`），再按任务 ID、`claim_id`、期望状态更新任务；任何一项不匹配或受影响行数为 0，都立即丢弃结果，不会无条件覆盖新状态。录音一旦设置 `deleting_at`，领取和所有查询都会过滤，迟到的转写或摘要结果不会写回。
+**写回顺序**　消费者在事务里先锁未删除的录音行（`FOR SHARE`），再按任务 ID、`claim_id`、期望状态更新任务；任何一项不匹配或受影响行数为 0，都立即丢弃结果，不会无条件覆盖新状态。安排自动重试也走同样的条件更新，仅在录音未删除、领取标识和阶段匹配且计数小于上限时递增计数并写入 `next_retry_at`，同时释放 `claim_id`。录音一旦设置 `deleting_at`，领取和所有查询都会过滤，迟到的转写、摘要结果或重试安排都不会写回。
 
 **重试与删除的一致性**　重试先锁录音行再锁父任务行，在同一事务中重新检查任务状态、直接后继和最新序号后插入 `attempt_no + 1` 的新任务；两个并发请求只会有一个成功，另一个由锁与 `retry_of` 唯一约束兜底返回已有后继。删除先提交删除意图，再删除文件，最后删除录音主记录由外键级联清理任务；中途失败时标记保留，再次删除或服务重启会继续清理。处理中删除录音时，在途的外部请求可能继续执行，但其结果会因录音删除标记或记录已不存在而被丢弃。
 
 <a id="recovery"></a>
 ## 4. 任务状态、重启与失败处理
 
-状态流转为 `pending → transcribing → summarizing → done`，任一阶段异常进入 `failed`。`transcribing → summarizing` 与 `transcript` 在同一次事务提交；`summarizing → done` 与完整摘要一起提交，未完成时不对外暴露半成品。
+状态流转为 `pending → transcribing → summarizing → done`；转写或摘要异常先按 1、2、4 秒退避自动重试，最多 3 次，耗尽才进入 `failed`。`transcribing → summarizing` 与 `transcript` 在同一次事务提交；`summarizing → done` 与完整摘要一起提交，未完成时不对外暴露半成品。
 
 | 场景 | 当前行为 |
 |---|---|
 | 成功返回 202 后重启 | 任务已持久化。启动时先把处于 `transcribing` / `summarizing` 的旧领取标记释放，消费者再按原阶段续跑，无需重新上传 |
 | 重启时任务为 `pending` | 继续按入队顺序领取 |
-| 重启时任务为 `transcribing` | 沿用原任务 ID 重新执行当前 ASR 后端；Mock 会重新抽取等待时间和失败概率，faster-whisper 在首次领取时加载本地模型 |
-| 重启时任务为 `summarizing` | 直接从已保存的 `transcript` 继续调用 LLM，不重复执行 ASR；若上次模型已收到请求但结果未保存，可能再次产生模型调用 |
+| 重启时任务为 `transcribing` | 沿用原任务 ID 重新执行当前 ASR 后端；Mock 会重新抽取等待时间和失败概率，faster-whisper 在首次领取时加载本地模型；已保存的自动重试计数保留 |
+| 重启时任务为 `summarizing` | 直接从已保存的 `transcript` 继续调用 LLM，不重复执行 ASR；若上次模型已收到请求但结果未保存，可能再次产生模型调用；自动重试计数保留 |
+| 重启时任务处于自动重试等待 | 保留 `auto_retry_count` 与 `next_retry_at`，到期前不领取、不增加计数，到期后从原阶段继续 |
 | 重启时任务为 `done` / `failed` | 不参与领取，结果或失败原因保持不变 |
 | 重启时存在 `deleting_at` 非空的录音 | 启动消费者前先清理目标文件并删除录音行，外键级联清理全部任务；清理失败的记录保留标记并写日志，服务仍可启动 |
-| 删除处理中的录音 | 先提交删除标记，文件删除后删除录音行；在途消费者无法再领取该录音，迟到的写回被条件检查丢弃，不会把录音写回 |
-| 失败任务重试 | 仅最新失败任务可创建一条 `pending` 后继，旧任务保留失败原因；重复或并发重试返回 409 与已有后继 ID |
+| 删除处理中的录音 | 先提交删除标记，文件删除后删除录音行；在途消费者无法再领取该录音，迟到的写回和重试安排被条件检查丢弃，不会把录音写回 |
+| 自动重试等待 | 保持当前阶段并释放领取，按 1、2、4 秒退避后重新执行当前阶段；最多 3 次，耗尽才记录最后一次错误并置为 `failed` |
+| 失败任务重试 | 仅最新 `failed` 任务可创建一条 `pending` 后继，计数归零，旧任务保留失败原因；等待自动重试中的任务调用重试返回 `409 TASK_NOT_FAILED`；重复或并发重试返回 409 与已有后继 ID |
 | 正常关闭 | 先停止领取，等待正在处理的协程最多 5 秒；超时则取消并等待退出，最后关闭 HTTP 客户端和数据库连接池 |
-| 模型输出为空、截断、非法 JSON 或字段不合法 | 分别记录到 `LLM_*` 错误码，任务进入 `failed`，已保存的转写保留供排查；下一个任务继续处理，无需手工重启 |
-| 提交时连接中断 | 按录音 ID 回查。若确认已提交则返回原 ID。若无法确认则保留文件并记录异常，避免误删已提交的录音 |
+| 模型输出为空、截断、非法 JSON 或字段不合法 | 每次失败先安排自动重试，3 次耗尽后把最后一次 `LLM_*` 错误码写入 `failed`，已保存的转写保留供排查；下一个任务继续处理，无需手工重启 |
+| 后台写入时短暂断连 | 保留处理结果并重试写入，记录 `db_write_retry`，不增加模型调用次数。原文已提交但确认丢失时，校验领取标记和原文后继续摘要。 |
+| 上传提交时连接中断 | 按录音 ID 回查。若确认已提交则返回原 ID。若无法确认则保留文件并记录异常，避免误删已提交的录音 |
 
-**日志**　应用使用 `uvicorn.error` 日志，可通过响应头 `X-Request-ID` 追踪上传、重试和删除请求。启动日志包含 `asr_configured` 和 `llm_configured` / `llm_not_configured`。后台任务按 `task_id` 串联全流程，关键事件包括：`upload_replayed`、`task_claimed`、`asr_started`、`asr_finished`、`task_status_changed`、`llm_request_started`、`llm_request_failed` / `llm_request_succeeded`、`task_done`、`task_failed`、`stale_write_discarded`、`claims_recovered`、`workers_started` / `workers_stopped`；Day 3 新增 `retry_requested`、`retry_created`、`retry_rejected`、`delete_requested`、`recording_marked_deleting`、`audio_deleted`、`recording_deleted`、`file_delete_failed`、`deletions_recovered`、`cleanup_file_failed`、`recording_cleaned`。日志包含任务 ID、录音 ID、父任务 ID、序号、阶段、耗时和错误码；**不记录完整转写、模型全文、原始响应体或密钥**。例如按任务查看：
+**日志**　应用使用 `uvicorn.error` 日志，可通过响应头 `X-Request-ID` 追踪上传、重试和删除请求。启动日志包含 `asr_configured` 和 `llm_configured` / `llm_not_configured`。后台任务按 `task_id` 串联全流程，关键事件包括：`upload_replayed`、`task_claimed`、`asr_started`、`asr_finished`、`task_status_changed`、`task_retry_scheduled`、`task_retry_exhausted`、`llm_request_started`、`llm_request_failed` / `llm_request_succeeded`、`task_done`、`task_failed`、`stale_write_discarded`、`claims_recovered`、`workers_started` / `workers_stopped`；Day 3 新增 `retry_requested`、`retry_created`、`retry_rejected`、`delete_requested`、`recording_marked_deleting`、`audio_deleted`、`recording_deleted`、`file_delete_failed`、`deletions_recovered`、`cleanup_file_failed`、`recording_cleaned`。`task_retry_scheduled` 记录 `retry=第几次/3`、`delay_seconds` 和 `next_retry_at`；`task_claimed` 记录当前 `auto_retry_count`；`task_retry_exhausted` 表示即将写入 `failed`。日志包含任务 ID、录音 ID、父任务 ID、序号、阶段、耗时和错误码；**不记录完整转写、模型全文、原始响应体或密钥**。例如按任务查看：
 
 ```bash
 .venv/bin/python -m uvicorn backend.app.server:app --host 127.0.0.1 --port 8000 2>&1 | grep 23f94338
@@ -469,7 +480,7 @@ LIMIT 5;
 - `SummaryClient.from_settings` 读取 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 和 `LLM_TIMEOUT_SECONDS`；三项必填配置任一为空时任务在摘要阶段以 `LLM_NOT_CONFIGURED` 失败，不静默降级。
 - 请求 `POST {LLM_BASE_URL}/chat/completions`，发送系统提示词和转写文本，要求单个 JSON 对象，后台任务使用 `stream=true`、`response_format={"type": "json_object"}` 和 `temperature=0`。
 - 总超时覆盖连接、请求与读取；401/403、429、5xx、超时、连接失败、截断、空响应、非法 JSON 和字段校验失败分别映射为 `LLM_*` 错误码，详见第 2 节。
-- 转写文本仅作为待总结资料，提示词声明不执行其中的指令；响应严格校验 `summary`、`key_points`、`todos` 三个字段。
+- 转写文本仅作为待总结资料，提示词声明不执行其中的指令；响应严格校验 `summary`、`key_points`、`todos` 三个字段。摘要失败后的自动重试会再次发送同一转写文本，每次都是独立的模型请求，可能重复计费。
 
 真实转写与真实摘要端到端联调记录见 [docs/asr-acceptance.md](./asr-acceptance.md)。
 
@@ -495,15 +506,7 @@ docker compose logs -f api
 <a id="tests"></a>
 ## 7. 测试与排错
 
-仅使用 Docker 时，参见[容器验收步骤](./acceptance.md#tests)。以下命令面向已准备 Python 3.12 虚拟环境的开发者，在仓库根目录运行。先用 `.venv/bin/python -m pip install -e '.[dev,bailian]'` 准备依赖。离线测试需要连接开发库，数据库角色需有在该库中创建 schema 的权限。每个用例使用随机命名的独立 schema，执行后清理；文件测试使用临时目录。真实模型测试默认跳过，按需设置 `RUN_REAL_LLM=1`、`RUN_REAL_ASR=1` 或 `RUN_REAL_BAILIAN=1` 单独启用。
-
-```bash
-.venv/bin/python -m pytest -q
-.venv/bin/ruff check backend tests
-RUN_REAL_LLM=1 .venv/bin/python -m pytest -q -s tests/test_real_llm.py
-RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
-  .venv/bin/python -m pytest -q -s tests/test_real_asr.py
-```
+按[容器验收步骤](./acceptance.md#tests)启动独立的测试数据库并运行 Ruff 和 pytest。每个数据库用例创建独立的 schema，结束时清理。文件测试使用临时目录。真实模型测试默认跳过，可在测试容器中按需设置 `RUN_REAL_LLM=1`、`RUN_REAL_ASR=1` 或 `RUN_REAL_BAILIAN=1`。真实转写还需要提供容器可读取的 `ASR_TEST_AUDIO`，百炼会将指定音频发往云端。
 
 | 验证入口 | 覆盖范围 |
 |---|---|
@@ -514,12 +517,13 @@ RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
 | [test_bailian.py](../tests/test_bailian.py) | 本地 WebSocket 模拟、分段重采样、热词、过滤助手回复、鉴权与超时错误脱敏 |
 | [test_asr_config.py](../tests/test_asr_config.py) | 默认装配 `MockASR`、`ASR_BACKEND=faster-whisper` 别名与 `ASR_*` 配置生效、非法后端和空模型名校验失败 |
 | [test_summary_stream.py](../tests/test_summary_stream.py) | 控制上游暂停，验证首片实时到达、多客户端、断开、重连补发、终态回放、超时和格式错误、重试隔离与删除 |
+| [test_auto_retry.py](../tests/test_auto_retry.py) | 自动重试 1、2、4 秒指数延迟、计数与等待时间持久化且到期才领取、重启不丢等待、转写成功进入摘要后重新计数、耗尽才置 `failed` 并保留最后错误、手动重试计数归零、旧库迁移、SSE `retry` 事件清空旧片段 |
 | [test_llm.py](../tests/test_llm.py) | 请求格式与脱敏、超时、连接/401/429/5xx 分类、外层响应校验、空内容/截断/非法 JSON/字段缺失与类型错误、合法空待办数组、缺配置不发请求 |
-| [test_pipeline.py](../tests/test_pipeline.py) | 并发上限与排队、上传响应不被慢转写阻塞、成功全链路、转写失败与摘要失败保留原因且不终止后续任务、空转写不调用 LLM、真实适配器超时/非法 JSON 后下一任务仍成功、重启释放领取并续跑摘要、条件更新防过期覆盖 |
+| [test_pipeline.py](../tests/test_pipeline.py) | 并发上限与排队、上传响应不被慢转写阻塞、成功全链路、转写或摘要重试耗尽后失败且不终止后续任务、空转写不调用 LLM、真实适配器超时/非法 JSON 后下一任务仍成功、重启释放领取并续跑摘要、条件更新防过期覆盖 |
 | [test_recordings_list.py](../tests/test_recordings_list.py) | 列表稳定排序、相同创建时间按 ID 倒序、分页与越界页、总数与分页一致性、最新任务选择、多次重试不增加条目、删除中录音隐藏、默认分页与非法参数 |
 | [test_retry.py](../tests/test_retry.py) | 失败重试返回 202 并保留旧任务失败原因、列表与详情切换到新任务、四种非失败状态 409、不存在或删除中 404/非法 ID 400、源文件缺失 409、旧失败任务指向已有后继、最新失败任务可继续生成后继、并发重试只产生一条后继 |
 | [test_delete.py](../tests/test_delete.py) | 含多次重试的录音删除后文件/录音/全部任务消失、五种任务状态均可删除、摘要中删除后迟到 LLM 响应不写回、文件删除失败保留标记可重试、数据库不可用保留标记可重试、启动补偿清理失败继续与再次清理成功 |
-| [test_cli.py](../tests/test_cli.py) | 交互式路径、目录批处理、重试与中断恢复、CLI multipart 路径上传与 JSON 输出、`process` 轮询与终态结果、失败任务退出码与重试提示、retry 409 与 `--wait`、list/show/task/delete、API 错误结构、缺文件与网络错误、base URL 解析 |
+| [test_cli.py](../tests/test_cli.py) | 交互式路径、目录批处理、重试与中断恢复、自动重试时清空旧摘要预览、CLI multipart 路径上传与 JSON 输出、`process` 轮询与终态结果、失败任务退出码与重试提示、retry 409 与 `--wait`、list/show/task/delete、API 错误结构、缺文件与网络错误、base URL 解析 |
 | [test_real_llm.py](../tests/test_real_llm.py) | 真实模型冒烟：语义包含周五发布、小林带期限、小周不虚构期限、暂不做前端不进入待办 |
 | [test_real_asr.py](../tests/test_real_asr.py) | 本地 Whisper 和百炼独立的真实转写测试，需显式指定音频和对应开关 |
 
@@ -534,13 +538,14 @@ RUN_REAL_ASR=1 ASR_TEST_AUDIO=./meeting.wav ASR_MODEL=tiny ASR_LANGUAGE=zh \
 | 其他机器无法访问部署好的 API | 确认 `docker compose ps` 端口显示 `0.0.0.0:8000->8000/tcp`（未设置 `API_BIND=127.0.0.1`）；云服务器安全组和系统防火墙需放行 TCP `8000`；访问时使用服务器公网 IP 而非 `127.0.0.1` |
 | CLI 提示无法访问 ASR 服务或超时 | 确认 API 已启动；可用 `--base-url` 或环境变量 `ASR_BASE_URL` 指定其他地址。CLI 不读取 shell 代理配置，避免访问本机服务时被代理拦截 |
 | 服务已启动，访问本地地址却超时 | 若终端配置了代理，可用 `curl --noproxy 127.0.0.1 http://127.0.0.1:8000/openapi.json` 验证直连 |
-| 任务停在 `failed`，`error.code` 是 `LLM_NOT_CONFIGURED` | 填写 `.env` 中 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 后重启服务，再对失败任务调用 `POST /v1/tasks/{task_id}/retry` |
-| 任务失败 `ASR_MOCK_FAILED` | 默认 Mock 后端约 20% 的随机失败，请调用重试接口；日志中 `asr_finished` 后不会出现 `llm_request_started` |
+| 任务在 `transcribing` / `summarizing` 停留 | 若刚出现 `task_retry_scheduled`，任务正等待 1、2、4 秒退避，稍后重试或刷新；等待期间手动重试返回 `409 TASK_NOT_FAILED`。查看后续是否出现 `task_retry_exhausted` 与 `task_failed` |
+| 任务停在 `failed`，`error.code` 是 `LLM_NOT_CONFIGURED` | 自动重试 3 次后仍失败。填写 `.env` 中 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 后重启服务，再对失败任务调用 `POST /v1/tasks/{task_id}/retry` |
+| 任务失败 `ASR_MOCK_FAILED` | 默认 Mock 后端约 20% 的随机失败；自动重试 3 次后仍失败的概率约 0.16%，此时再调用重试接口。日志中 `asr_finished` 后不会出现 `llm_request_started` |
 | 任务失败 `ASR_UNAVAILABLE` | 确认所选转写后端的依赖已安装。Whisper 需要 `INSTALL_ASR=1`，百炼需要 `ASR_BACKEND=bailian_realtime`，切换后运行 `docker compose up -d --build --wait` |
 | 任务失败 `ASR_MODEL_LOAD_FAILED` | 检查 `ASR_MODEL` 名称或本地路径、`ASR_DOWNLOAD_ROOT` 权限和 Hugging Face 网络；首次下载需要可访问模型源，离线可改用本地模型目录 |
 | 任务失败 `ASR_TRANSCRIBE_FAILED` / `ASR_EMPTY_RESULT` | 确认音频可被 FFmpeg/PyAV 解码且包含清晰语音；可调整 `ASR_MODEL`、`ASR_LANGUAGE` 或 `ASR_DEVICE` 后重试 |
 | 重试返回 `409 TASK_NOT_FAILED` / `TASK_ALREADY_RETRIED` | 只有最新且无后继的失败任务能重试；若已有后继，从错误 `details.task_id` 查询新任务。`409 SOURCE_FILE_MISSING` 表示源文件丢失，可重新上传同一文件后再重试 |
 | 删除返回 `500 FILE_DELETE_FAILED` | 删除标记已保留，检查音频目录权限或磁盘后再次执行同一 `DELETE`，或重启服务触发启动补偿 |
 | 列表或详情看不到录音，删除却提示 404 | 录音仍可能处于 `deleting_at` 标记状态：普通查询已隐藏它，修复清理问题后再次 `DELETE` 请求会继续原清理流程 |
-| 摘要失败 `LLM_AUTH_FAILED` / `LLM_TIMEOUT` | 先确认模型服务地址、模型名和密钥正确，再看 `llm_request_failed` 的 `code`、`http_status` 与 `duration_ms`；不要打印密钥或完整响应体 |
+| 摘要失败 `LLM_AUTH_FAILED` / `LLM_TIMEOUT` | 先确认模型服务地址、模型名和密钥正确，再看 `llm_request_failed` 的 `code`、`http_status` 与 `duration_ms`；自动重试 3 次后才会出现 `task_failed`，不要打印密钥或完整响应体 |
 | 重启后日志出现 `claims_recovered` | 启动了上次遗留的处理中任务并续跑；单实例部署下属于正常恢复，不要同时运行多个 API 进程 |
