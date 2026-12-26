@@ -187,10 +187,16 @@ async def test_upload_response_not_blocked_by_slow_asr(client, pool, tmp_path):
 
 
 async def test_worker_asr_failure_does_not_stop_next_task(client, pool, tmp_path):
-    asr = MockASR(rng=SequenceRng([0.5, 0.1999, 0.5, 0.5]), sleep=no_wait)
+    asr = MockASR(rng=SequenceRng([0.5, 0.1999] * 4 + [0.5, 0.5]), sleep=no_wait)
     llm = FakeLLM([VALID_SUMMARY])
     workers = WorkerPool(
-        pool=pool, audio_dir=tmp_path, asr=asr, llm=llm, concurrency=1, poll_seconds=0.01
+        pool=pool,
+        audio_dir=tmp_path,
+        asr=asr,
+        llm=llm,
+        concurrency=1,
+        poll_seconds=0.01,
+        retry_base_seconds=0.0,
     )
     await workers.start()
     try:
@@ -198,6 +204,8 @@ async def test_worker_asr_failure_does_not_stop_next_task(client, pool, tmp_path
         failed = await wait_for_status(pool, UUID(first["task_id"]), "failed")
         assert failed["failed_stage"] == "transcribing"
         assert failed["error_code"] == "ASR_MOCK_FAILED"
+        assert failed["auto_retry_count"] == 3
+        assert failed["next_retry_at"] is None
         assert failed["error_message"]
         assert failed["transcript"] is None
         assert failed["claim_id"] is None
@@ -229,6 +237,7 @@ async def test_empty_asr_result_fails_without_calling_llm(client, pool, tmp_path
         llm=llm,
         concurrency=1,
         poll_seconds=0.01,
+        retry_base_seconds=0.0,
     )
     await workers.start()
     try:
@@ -236,6 +245,7 @@ async def test_empty_asr_result_fails_without_calling_llm(client, pool, tmp_path
         row = await wait_for_status(pool, UUID(info["task_id"]), "failed")
         assert row["failed_stage"] == "transcribing"
         assert row["error_code"] == "ASR_EMPTY_RESULT"
+        assert row["auto_retry_count"] == 3
         assert row["transcript"] is None
         assert llm.calls == []
     finally:
@@ -256,7 +266,7 @@ async def test_empty_asr_result_fails_without_calling_llm(client, pool, tmp_path
 async def test_llm_failure_marks_summarizing_failed_and_keeps_transcript(
     client, pool, tmp_path, code
 ):
-    llm = FakeLLM([LLMError(code, "classified failure")])
+    llm = FakeLLM([LLMError(code, "classified failure")] * 4)
     workers = WorkerPool(
         pool=pool,
         audio_dir=tmp_path,
@@ -264,6 +274,7 @@ async def test_llm_failure_marks_summarizing_failed_and_keeps_transcript(
         llm=llm,
         concurrency=1,
         poll_seconds=0.01,
+        retry_base_seconds=0.0,
     )
     await workers.start()
     try:
@@ -271,11 +282,12 @@ async def test_llm_failure_marks_summarizing_failed_and_keeps_transcript(
         row = await wait_for_status(pool, UUID(info["task_id"]), "failed")
         assert row["failed_stage"] == "summarizing"
         assert row["error_code"] == code
+        assert row["auto_retry_count"] == 3
         assert row["transcript"] == DEFAULT_TRANSCRIPT
         assert row["summary_json"] is None
         assert row["claim_id"] is None
         assert row["finished_at"] is not None
-        assert llm.calls == [DEFAULT_TRANSCRIPT]
+        assert llm.calls == [DEFAULT_TRANSCRIPT] * 4
 
         task_response = await client.get(f"/v1/tasks/{info['task_id']}")
         assert task_response.status_code == 200
@@ -295,10 +307,10 @@ async def test_real_adapter_timeout_and_invalid_json_then_next_task_succeeds(
     async def handler(request):
         nonlocal calls
         calls += 1
-        if calls == 1:
+        if calls <= 4:
             await asyncio.sleep(0.2)
             return httpx.Response(200, json=completion(json.dumps(VALID_SUMMARY)))
-        if calls == 2:
+        if calls <= 8:
             return httpx.Response(200, json=completion("not-json"))
         return httpx.Response(200, json=completion(json.dumps(VALID_SUMMARY)))
 
@@ -312,7 +324,13 @@ async def test_real_adapter_timeout_and_invalid_json_then_next_task_succeeds(
         )
         asr = MockASR(rng=SequenceRng([0.5, 0.9] * 3), sleep=no_wait)
         workers = WorkerPool(
-            pool=pool, audio_dir=tmp_path, asr=asr, llm=llm, concurrency=1, poll_seconds=0.01
+            pool=pool,
+            audio_dir=tmp_path,
+            asr=asr,
+            llm=llm,
+            concurrency=1,
+            poll_seconds=0.01,
+            retry_base_seconds=0.0,
         )
         await workers.start()
         try:
@@ -320,14 +338,18 @@ async def test_real_adapter_timeout_and_invalid_json_then_next_task_succeeds(
             first_row = await wait_for_status(pool, UUID(first["task_id"]), "failed")
             assert first_row["failed_stage"] == "summarizing"
             assert first_row["error_code"] == "LLM_TIMEOUT"
+            assert first_row["auto_retry_count"] == 3
             assert first_row["transcript"] == DEFAULT_TRANSCRIPT
             assert first_row["summary_json"] is None
+            assert calls == 4
 
             second = await upload(client, "second.wav", b"second")
             second_row = await wait_for_status(pool, UUID(second["task_id"]), "failed")
             assert second_row["failed_stage"] == "summarizing"
             assert second_row["error_code"] == "LLM_INVALID_JSON"
+            assert second_row["auto_retry_count"] == 3
             assert second_row["transcript"] == DEFAULT_TRANSCRIPT
+            assert calls == 8
 
             second_task = await client.get(f"/v1/tasks/{second['task_id']}")
             assert second_task.json()["error"] == {
@@ -339,7 +361,8 @@ async def test_real_adapter_timeout_and_invalid_json_then_next_task_succeeds(
             third = await upload(client, "third.wav", b"third")
             third_row = await wait_for_status(pool, UUID(third["task_id"]), "done")
             assert json.loads(third_row["summary_json"]) == VALID_SUMMARY
-            assert calls == 3
+            assert third_row["auto_retry_count"] == 0
+            assert calls == 9
         finally:
             await workers.stop(timeout=1)
 
@@ -358,12 +381,14 @@ async def test_worker_marks_missing_source_file_failed(pool, tmp_path):
         llm=llm,
         concurrency=1,
         poll_seconds=0.01,
+        retry_base_seconds=0.0,
     )
     await workers.start()
     try:
         row = await wait_for_status(pool, task_id, "failed")
         assert row["failed_stage"] == "transcribing"
         assert row["error_code"] == "SOURCE_FILE_MISSING"
+        assert row["auto_retry_count"] == 3
         assert row["transcript"] is None
         assert llm.calls == []
     finally:

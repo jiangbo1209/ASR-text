@@ -23,7 +23,7 @@ async def create_pool(settings: Settings, *, schema: str = "public") -> asyncpg.
 
 async def initialize(pool: asyncpg.Pool) -> None:
     async with pool.acquire() as conn, conn.transaction():
-        for name in ("001_init.sql", "002_upload_hash.sql"):
+        for name in ("001_init.sql", "002_upload_hash.sql", "003_auto_retry.sql"):
             await conn.execute((ROOT / "sql" / name).read_text(encoding="utf-8"))
 
 
@@ -251,6 +251,7 @@ async def claim_task(pool: asyncpg.Pool) -> asyncpg.Record | None:
                FROM tasks t JOIN recordings r ON r.id = t.recording_id
                WHERE t.claim_id IS NULL
                  AND t.status IN ('pending', 'transcribing', 'summarizing')
+                 AND (t.next_retry_at IS NULL OR t.next_retry_at <= now())
                  AND r.deleting_at IS NULL
                ORDER BY t.created_at, t.id
                FOR UPDATE OF t SKIP LOCKED
@@ -261,14 +262,15 @@ async def claim_task(pool: asyncpg.Pool) -> asyncpg.Record | None:
                SET claim_id = $1,
                    status = CASE WHEN t.status = 'pending' THEN 'transcribing' ELSE t.status END,
                    started_at = COALESCE(t.started_at, now()),
+                   next_retry_at = NULL,
                    updated_at = now()
                FROM candidate c
                WHERE t.id = c.id
                RETURNING t.id, t.recording_id, t.attempt_no, t.status, t.transcript,
-                         t.claim_id, t.started_at, t.updated_at
+                         t.claim_id, t.started_at, t.updated_at, t.auto_retry_count
            )
            SELECT u.id AS task_id, u.recording_id, u.attempt_no, u.status, u.transcript,
-                  u.claim_id, u.started_at, u.updated_at, c.old_status,
+                  u.claim_id, u.started_at, u.updated_at, u.auto_retry_count, c.old_status,
                   r.storage_key
            FROM updated u
            JOIN candidate c ON c.id = u.id
@@ -291,11 +293,14 @@ async def mark_summarizing(
         )
         if locked is None:
             return False
+        # 提交后连接中断时，仅允许同一领取者以相同原文确认这次转换。
         status = await conn.execute(
             """UPDATE tasks
-               SET status = 'summarizing', transcript = $4, updated_at = now()
+               SET status = 'summarizing', transcript = $4,
+                   auto_retry_count = 0, next_retry_at = NULL, updated_at = now()
                WHERE id = $1 AND recording_id = $2 AND claim_id = $3
-                 AND status = 'transcribing'""",
+                 AND (status = 'transcribing' OR
+                      (status = 'summarizing' AND transcript = $4 AND auto_retry_count = 0))""",
             task_id,
             recording_id,
             claim_id,
@@ -321,7 +326,7 @@ async def mark_done(
         status = await conn.execute(
             """UPDATE tasks
                SET status = 'done', summary_json = $4::jsonb, finished_at = now(),
-                   updated_at = now(), claim_id = NULL
+                   updated_at = now(), claim_id = NULL, next_retry_at = NULL
                WHERE id = $1 AND recording_id = $2 AND claim_id = $3
                  AND status = 'summarizing'""",
             task_id,
@@ -354,7 +359,7 @@ async def mark_failed(
             """UPDATE tasks
                SET status = 'failed', failed_stage = $5, error_code = $6,
                    error_message = $7, finished_at = now(), updated_at = now(),
-                   claim_id = NULL
+                   claim_id = NULL, next_retry_at = NULL
                WHERE id = $1 AND recording_id = $2 AND claim_id = $3
                  AND status = $4""",
             task_id,
@@ -366,6 +371,44 @@ async def mark_failed(
             message,
         )
         return status == "UPDATE 1"
+
+
+async def schedule_retry(
+    pool: asyncpg.Pool,
+    recording_id: UUID,
+    task_id: UUID,
+    claim_id: UUID,
+    expected_status: str,
+    delay_seconds: float,
+    max_retries: int,
+) -> asyncpg.Record | None:
+    """释放领取并在退避到期前保留当前阶段；未删除录音且计数未耗尽时返回新计数。"""
+    if expected_status not in {"transcribing", "summarizing"}:
+        raise ValueError(f"invalid retry stage: {expected_status}")
+    if delay_seconds < 0 or max_retries < 1:
+        raise ValueError("invalid retry schedule")
+    async with pool.acquire() as conn, conn.transaction():
+        locked = await conn.fetchval(
+            "SELECT id FROM recordings WHERE id = $1 AND deleting_at IS NULL FOR SHARE",
+            recording_id,
+        )
+        if locked is None:
+            return None
+        return await conn.fetchrow(
+            """UPDATE tasks
+               SET auto_retry_count = auto_retry_count + 1,
+                   next_retry_at = now() + make_interval(secs => $5::double precision),
+                   claim_id = NULL, updated_at = now()
+               WHERE id = $1 AND recording_id = $2 AND claim_id = $3
+                 AND status = $4 AND auto_retry_count < $6
+               RETURNING auto_retry_count, next_retry_at""",
+            task_id,
+            recording_id,
+            claim_id,
+            expected_status,
+            float(delay_seconds),
+            max_retries,
+        )
 
 
 async def summary_state(

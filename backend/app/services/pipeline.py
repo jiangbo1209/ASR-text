@@ -13,6 +13,20 @@ from backend.app.services.summary_stream import SummaryFeed, SummaryStreams
 
 log = logging.getLogger("uvicorn.error")
 
+MAX_AUTO_RETRIES = 3
+AUTO_RETRY_BASE_SECONDS = 1.0
+
+
+def auto_retry_delay(
+    retry_number: int, base_seconds: float = AUTO_RETRY_BASE_SECONDS
+) -> float:
+    """第 1～3 次自动重试的退避间隔：base、2×base、4×base。"""
+    if retry_number < 1:
+        raise ValueError("retry_number must be >= 1")
+    if base_seconds < 0:
+        raise ValueError("base_seconds must be >= 0")
+    return base_seconds * (2 ** (retry_number - 1))
+
 
 class TaskFailure(Exception):
     """可分类记录到任务表、对外只暴露错误码与安全消息的业务失败。"""
@@ -43,7 +57,10 @@ class WorkerPool:
         streams: SummaryStreams | None = None,
         concurrency: int = 1,
         poll_seconds: float = 0.5,
+        retry_base_seconds: float = AUTO_RETRY_BASE_SECONDS,
     ):
+        if retry_base_seconds < 0:
+            raise ValueError("retry_base_seconds must be >= 0")
         self.pool = pool
         self.audio_dir = audio_dir.resolve()
         self.asr = asr or MockASR()
@@ -51,6 +68,7 @@ class WorkerPool:
         self.streams = streams
         self.concurrency = concurrency
         self.poll_seconds = poll_seconds
+        self.retry_base_seconds = retry_base_seconds
         self._stopping = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -103,42 +121,54 @@ class WorkerPool:
                 if claimed is None:
                     await self._idle_wait()
                     continue
-                await self._process(claimed)
+                try:
+                    await self._process(claimed)
+                except Exception:
+                    # 失败状态也无法落库时保留领取，重启后恢复，其他任务继续。
+                    log.exception("event=worker_process_error %s", _task_fields(claimed))
         except asyncio.CancelledError:
             log.info("event=worker_cancelled worker=%d", index)
             raise
         finally:
             log.info("event=worker_stopped worker=%d", index)
 
-    async def _write(self, task_id: Any, operation: Any, *args: Any, attempts: int = 3) -> Any:
-        """数据库短暂失败时有限次退避重试；外部请求不放在这里。"""
-        for attempt in range(1, attempts + 1):
+    async def _write(self, task_id: Any, operation: Any, *args: Any) -> Any:
+        """仅重试暂时失败的数据库写入，保留模型结果，不消耗模型重试次数。"""
+        delay = 0.2
+        while True:
             try:
                 return await operation(*args)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                if attempt == attempts:
-                    raise
+            except (
+                OSError,
+                asyncpg.PostgresConnectionError,
+                asyncpg.CannotConnectNowError,
+                asyncpg.AdminShutdownError,
+                asyncpg.SerializationError,
+                asyncpg.DeadlockDetectedError,
+            ) as exc:
                 log.warning(
-                    "event=db_write_retry task_id=%s attempt=%d", task_id, attempt
+                    "event=db_write_retry task_id=%s error=%s delay_seconds=%.1f",
+                    task_id, type(exc).__name__, delay,
                 )
-                await asyncio.sleep(0.2 * attempt)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 3.0)
 
     async def _process(self, claimed: asyncpg.Record) -> None:
         fields = _task_fields(claimed)
         started = time.perf_counter()
         stage = claimed["status"]
+        retry_count = claimed["auto_retry_count"]
         feed = None
         if self.streams is not None:
             feed = self.streams.get(claimed["task_id"], claimed["recording_id"])
             feed.refresh()
         log.info(
-            "event=task_claimed %s from=%s to=%s claim_id=%s",
+            "event=task_claimed %s from=%s to=%s claim_id=%s auto_retry_count=%d",
             fields,
             claimed["old_status"],
             stage,
             claimed["claim_id"],
+            retry_count,
         )
         try:
             path = storage.resolve_audio_path(self.audio_dir, claimed["storage_key"])
@@ -149,6 +179,7 @@ class WorkerPool:
                 if transcript is None:
                     return
                 stage = "summarizing"
+                retry_count = 0
                 await self._summarize(claimed, transcript, started, feed)
             elif stage == "summarizing":
                 transcript = claimed["transcript"]
@@ -161,15 +192,19 @@ class WorkerPool:
             log.info("event=task_interrupted %s stage=%s", fields, stage)
             raise
         except TaskFailure as exc:
-            await self._mark_failed(claimed, stage, exc.code, exc.message, started)
+            await self._handle_failure(
+                claimed, stage, exc.code, exc.message, started, retry_count, feed
+            )
         except Exception:
             log.exception("event=task_exception %s stage=%s", fields, stage)
-            await self._mark_failed(
+            await self._handle_failure(
                 claimed,
                 stage,
                 "INTERNAL_ERROR",
                 "处理过程中发生内部错误，可重试。",
                 started,
+                retry_count,
+                feed,
             )
         finally:
             if feed is not None:
@@ -269,6 +304,58 @@ class WorkerPool:
         log.info(
             "event=task_done %s status=done duration_ms=%d", fields, total_ms
         )
+
+    async def _handle_failure(
+        self,
+        claimed: asyncpg.Record,
+        stage: str,
+        code: str,
+        message: str,
+        started: float,
+        retry_count: int,
+        feed: SummaryFeed | None,
+    ) -> None:
+        fields = _task_fields(claimed)
+        if retry_count < MAX_AUTO_RETRIES:
+            retry_number = retry_count + 1
+            delay = auto_retry_delay(retry_number, self.retry_base_seconds)
+            # 在释放领取前清空预览，避免下一位消费者接上失败尝试的片段。
+            if stage == "summarizing" and feed is not None:
+                feed.reset(auto_retry_count=retry_number)
+            scheduled = await self._write(
+                claimed["task_id"],
+                store.schedule_retry,
+                self.pool,
+                claimed["recording_id"],
+                claimed["task_id"],
+                claimed["claim_id"],
+                stage,
+                delay,
+                MAX_AUTO_RETRIES,
+            )
+            if scheduled is None:
+                log.warning("event=stale_write_discarded %s stage=%s", fields, stage)
+                return
+            log.warning(
+                "event=task_retry_scheduled %s stage=%s code=%s retry=%d/%d "
+                "delay_seconds=%.3f next_retry_at=%s",
+                fields,
+                stage,
+                code,
+                scheduled["auto_retry_count"],
+                MAX_AUTO_RETRIES,
+                delay,
+                scheduled["next_retry_at"],
+            )
+            return
+        log.warning(
+            "event=task_retry_exhausted %s stage=%s code=%s retries=%d",
+            fields,
+            stage,
+            code,
+            retry_count,
+        )
+        await self._mark_failed(claimed, stage, code, message, started)
 
     async def _mark_failed(
         self,
