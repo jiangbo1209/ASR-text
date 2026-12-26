@@ -17,7 +17,7 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-两项服务均显示 `healthy` 后，打开 [Swagger UI](http://127.0.0.1:8000/docs)。若 8000 已占用，在 `.env` 设置 `API_PORT=18000`，并同步修改浏览器地址、[请求文件](../requests.http)的 `baseUrl` 或宿主机 CLI 的 `--base-url`。
+两项服务均显示 `healthy` 后，打开 [Swagger UI](http://127.0.0.1:8088/docs)。若 8088 已占用，在 `.env` 设置 `API_PORT=18000`，并同步修改浏览器地址、[请求文件](../requests.http)的 `baseUrl` 或宿主机 CLI 的 `--base-url`。
 
 | 操作 | 命令 |
 |---|---|
@@ -95,7 +95,7 @@ LLM_API_KEY=your-key
 | 配置项 | 模板值或容器内取值 | 说明 |
 |---|---|---|
 | `POSTGRES_PASSWORD` | Compose 默认开发密码 | 数据库密码；建议首次启动前在 `.env` 自行设置随机密码 |
-| `API_BIND`、`API_PORT` | `127.0.0.1`、`8000` | 模板仅允许本机访问，未使用模板时注意检查实际绑定地址 |
+| `API_BIND`、`API_PORT` | `127.0.0.1`、`8088` | 模板仅允许本机访问，未使用模板时注意检查实际绑定地址 |
 | `DB_HOST`、`DB_PORT`、`POSTGRES_DB`、`POSTGRES_USER` | `db`、`5432`、`asr_text`、`asr_app` | Compose 内部连接，数据库不映射宿主机端口 |
 | `AUDIO_DIR` | `/data/audio` | Compose 将录音卷挂载到此目录 |
 | `WORKER_CONCURRENCY` | `1` | 后台消费者协程数；单实例部署不要启动多个 API 进程共用同一数据库 |
@@ -110,3 +110,33 @@ LLM_API_KEY=your-key
 | `INSTALL_ASR` | `0` | Compose 构建参数；设为 `1` 时安装 `faster-whisper` 可选依赖 |
 | `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` | 空 | OpenAI 兼容摘要模型；未填写时任务在摘要阶段以 `LLM_NOT_CONFIGURED` 失败 |
 | `LLM_TIMEOUT_SECONDS` | `30` | 摘要请求总超时秒数 |
+
+<a id="share"></a>
+## 临时分享录音处理服务
+
+访客打开链接就能上传录音、查看进度、复制转写和摘要、删除本次录音。分享页运行在独立的 Compose 项目中，使用单独的 PostgreSQL 和录音卷。原服务仍在本机 8088 端口运行，完整接口文档见 [Swagger](http://127.0.0.1:8088/docs)。
+
+**准备**　使用支持 `!reset` 的新版 Docker Compose。先按上文配置百炼真实转写和摘要模型，执行 `docker compose up -d --build --wait` 生成本机镜像。首次分享时在仓库根目录生成随机路径，仅保存在本地 `.env` 中。
+
+```bash
+grep -q '^SHARE_PATH=' .env || printf '\nSHARE_PATH=%s\n' "$(openssl rand -hex 24)" >> .env
+docker compose -p asr-share -f compose.yaml -f compose.share.yaml up -d --no-build --wait
+```
+
+**获取地址**　启动后等待几秒，在仓库根目录执行以下命令。只将打印出的完整 HTTPS 地址发给可信访客。
+
+```bash
+host=$(docker logs asr-share-tunnel-1 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1)
+share_path=$(sed -n 's/^SHARE_PATH=//p' .env)
+test -n "$host" && test -n "$share_path" && printf '%s/%s/\n' "$host" "$share_path"
+```
+
+**关闭分享**　执行下面的命令会停止分享服务，保留其数据卷。本机 8088 服务继续运行。
+
+```bash
+docker compose -p asr-share -f compose.yaml -f compose.share.yaml down
+```
+
+- [Cloudflare Quick Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/) 提供临时域名，电脑需保持联网、唤醒且 Docker 正常运行。重启隧道后重新获取地址。该隧道不支持 SSE，分享页轮询任务状态。本机 SSE 仍可正常使用。
+- 链接持有者能使用配置的百炼和摘要额度。写请求全站合计每分钟 3 次，允许短时突发，超限返回 429。请在使用后关闭分享。
+- 公网网关禁止列出全部录音，支持按 ID 查询和删除。服务没有用户账户，知道 ID 或上传完全相同的文件可能访问同一份结果。仅上传获准分享的录音，离开页面前可删除文件和结果。

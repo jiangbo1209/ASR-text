@@ -14,7 +14,7 @@
 在存放录音的电脑上运行客户端。API 可以在本机运行，也可以部署到另一台服务器。客户端会读取本地文件并通过 HTTP 上传，容器无需挂载你的个人目录。
 
 ```bash
-# 在仓库根目录启动，默认访问 http://127.0.0.1:8000
+# 在仓库根目录启动，默认访问 http://127.0.0.1:8088
 ./asr
 
 # 连接其他地址，替换为你的 API 根地址
@@ -71,7 +71,7 @@ asr task "<task_id>" --watch
 asr show "<recording_id>"
 
 # 指定服务地址与 JSON 输出，便于脚本集成
-ASR_BASE_URL=http://127.0.0.1:8000 asr process ./meeting.wav --json
+ASR_BASE_URL=http://127.0.0.1:8088 asr process ./meeting.wav --json
 asr list --page 1 --page-size 10 --json
 asr retry "<task_id>" --wait
 ```
@@ -86,7 +86,7 @@ asr retry "<task_id>" --wait
 | `show RECORDING_ID` | 查看录音详情、转写和摘要结果 |
 | `delete RECORDING_ID` | 删除录音、音频文件及全部关联任务 |
 
-- 通用参数：`--base-url`（默认读取环境变量 `ASR_BASE_URL`，未设置时为 `http://127.0.0.1:8000`）、`--timeout`（单次 HTTP 请求超时秒数，默认 30）、`--json`（向 stdout 输出机器可读 JSON；进度与错误仍写到 stderr）。
+- 通用参数：`--base-url`（默认读取环境变量 `ASR_BASE_URL`，未设置时为 `http://127.0.0.1:8088`）、`--timeout`（单次 HTTP 请求超时秒数，默认 30）、`--json`（向 stdout 输出机器可读 JSON；进度与错误仍写到 stderr）。
 - 等待参数：`--poll-interval`（默认 1 秒）、`--wait-timeout`（默认 180 秒，等待超时返回退出码 1，并提示可用 `asr task "<task_id>" --watch` 继续查看）。
 - 退出码：成功返回 0；HTTP/网络失败、参数错误、等待超时或任务失败返回 1，并在 stderr 给出中文原因或重试建议。
 - HTTP 客户端不读取 shell 代理环境变量；服务连接失败时提示确认服务已启动或通过 `--base-url` / `ASR_BASE_URL` 指定地址。
@@ -129,7 +129,7 @@ asr retry "<task_id>" --wait
 
 ```bash
 curl -N -H 'Accept: text/event-stream' \
-  'http://127.0.0.1:8000/v1/recordings/<recording_id>/summary/stream'
+  'http://127.0.0.1:8088/v1/recordings/<recording_id>/summary/stream'
 ```
 
 接口返回 `200 text/event-stream`。每个事件以空行结束，`data` 是单行 JSON，包含 `task_id`。例如模型刚开始输出时可能收到以下内容。
@@ -197,7 +197,7 @@ data: {"task_id":"T1","status":"done","result":{"summary":"周五上线。","key
 用同一文件连续执行下列请求两次，观察响应状态、响应头和两个 ID。若文件已存在，两次均返回 200。
 
 ```bash
-curl -i -F 'file=@meeting.wav' http://127.0.0.1:8000/v1/recordings
+curl -i -F 'file=@meeting.wav' http://127.0.0.1:8088/v1/recordings
 ```
 
 ### `GET /v1/tasks/{task_id}`　读取任务状态
@@ -429,7 +429,7 @@ curl -i -F 'file=@meeting.wav' http://127.0.0.1:8000/v1/recordings
 **日志**　应用使用 `uvicorn.error` 日志，可通过响应头 `X-Request-ID` 追踪上传、重试和删除请求。启动日志包含 `asr_configured` 和 `llm_configured` / `llm_not_configured`。后台任务按 `task_id` 串联全流程，关键事件包括：`upload_replayed`、`task_claimed`、`asr_started`、`asr_finished`、`task_status_changed`、`task_retry_scheduled`、`task_retry_exhausted`、`llm_request_started`、`llm_request_failed` / `llm_request_succeeded`、`task_done`、`task_failed`、`stale_write_discarded`、`claims_recovered`、`workers_started` / `workers_stopped`；Day 3 新增 `retry_requested`、`retry_created`、`retry_rejected`、`delete_requested`、`recording_marked_deleting`、`audio_deleted`、`recording_deleted`、`file_delete_failed`、`deletions_recovered`、`cleanup_file_failed`、`recording_cleaned`。`task_retry_scheduled` 记录 `retry=第几次/3`、`delay_seconds` 和 `next_retry_at`；`task_claimed` 记录当前 `auto_retry_count`；`task_retry_exhausted` 表示即将写入 `failed`。日志包含任务 ID、录音 ID、父任务 ID、序号、阶段、耗时和错误码；**不记录完整转写、模型全文、原始响应体或密钥**。例如按任务查看：
 
 ```bash
-.venv/bin/python -m uvicorn backend.app.server:app --host 127.0.0.1 --port 8000 2>&1 | grep 23f94338
+.venv/bin/python -m uvicorn backend.app.server:app --host 127.0.0.1 --port 8088 2>&1 | grep 23f94338
 ```
 
 在开发库中可用下面的只读查询核对最近 5 条任务、阶段和错误码。
@@ -462,7 +462,7 @@ LIMIT 5;
 ```bash
 .venv/bin/python -m pip install -e '.[asr]'
 # 在 .env 设置 ASR_BACKEND=faster_whisper、ASR_LANGUAGE=zh（可选 ASR_MODEL=small）
-.venv/bin/python -m uvicorn backend.app.server:app --host 127.0.0.1 --port 8000
+.venv/bin/python -m uvicorn backend.app.server:app --host 127.0.0.1 --port 8088
 ```
 
 - Docker Compose 启用：在 `.env` 设置 `INSTALL_ASR=1`、`ASR_BACKEND=faster_whisper`（可设 `ASR_MODEL`、`ASR_LANGUAGE=zh`）后执行 `docker compose up -d --build`。镜像会安装 `.[asr]`，模型缓存挂载在 `models` 卷的 `/models`；修改 `INSTALL_ASR` 后需要重新构建。
@@ -494,12 +494,12 @@ LIMIT 5;
 - **持久化**：`pgdata` 卷挂载到 PostgreSQL 数据目录，`audio` 卷挂载到 API 的 `/data/audio`，`models` 卷挂载到 `/models` 保存可选真实转写模型缓存。`docker compose down` 保留数据，重启或重建 API 容器后录音、任务、音频和模型仍在；`docker compose down -v` 会同时删除三个卷。
 - **可选真实转写**：`.env` 设置 `INSTALL_ASR=1` 与 `ASR_BACKEND=faster_whisper` 后执行 `docker compose up -d --build` 重新构建；百炼设置 `ASR_BACKEND=bailian_realtime` 后重新构建，自动安装 `.[bailian]`。默认 `INSTALL_ASR=0`、`ASR_BACKEND=mock` 不安装额外依赖。其余 `ASR_*` 配置会自动传入 API 容器。
 - **启动顺序与健康检查**：`api` 等待 `db` 的 `pg_isready` 健康检查通过后启动；API 健康检查访问 `/openapi.json`。启动日志可看到自动建表、恢复领取、`asr_configured` 与 `workers_started`。
-- **端口与对外访问**　配置模板使用 `127.0.0.1:8000`。未指定 `API_BIND` 时 Compose 回退到 `0.0.0.0`。服务未实现鉴权，跨设备访问时请限制来源。
+- **端口与对外访问**　配置模板使用 `127.0.0.1:8088`。未指定 `API_BIND` 时 Compose 回退到 `0.0.0.0`。服务未实现鉴权，跨设备访问时请限制来源。
 
 ```bash
 docker compose up -d --build
 docker compose ps
-curl -fsS http://127.0.0.1:8000/openapi.json >/dev/null
+curl -fsS http://127.0.0.1:8088/openapi.json >/dev/null
 docker compose logs -f api
 ```
 
@@ -535,9 +535,9 @@ docker compose logs -f api
 | 数据库拒绝连接或密码错误 | 先看 `docker ps -a` 和 `docker port 容器名`，再核对库名、账号、密码及终端中是否有同名环境变量。保留旧数据卷时沿用初始化时的密码 |
 | API 正常但测试提示 schema 权限不足 | 建表和创建 schema 所需权限不同。改用可创建 schema 的专用开发库账号 |
 | 找不到 `asr` 命令 | 在仓库根目录执行 `source .venv/bin/activate` 后使用 `asr`；入口缺失时可运行 `.venv/bin/python -m pip install -e .` 重新注册，或直接使用 `.venv/bin/asr` |
-| 其他机器无法访问部署好的 API | 确认 `docker compose ps` 端口显示 `0.0.0.0:8000->8000/tcp`（未设置 `API_BIND=127.0.0.1`）；云服务器安全组和系统防火墙需放行 TCP `8000`；访问时使用服务器公网 IP 而非 `127.0.0.1` |
+| 其他机器无法访问部署好的 API | 确认 `docker compose ps` 端口显示 `0.0.0.0:8088->8000/tcp`（未设置 `API_BIND=127.0.0.1`）；云服务器安全组和系统防火墙需放行 TCP `8088`；访问时使用服务器公网 IP 而非 `127.0.0.1` |
 | CLI 提示无法访问 ASR 服务或超时 | 确认 API 已启动；可用 `--base-url` 或环境变量 `ASR_BASE_URL` 指定其他地址。CLI 不读取 shell 代理配置，避免访问本机服务时被代理拦截 |
-| 服务已启动，访问本地地址却超时 | 若终端配置了代理，可用 `curl --noproxy 127.0.0.1 http://127.0.0.1:8000/openapi.json` 验证直连 |
+| 服务已启动，访问本地地址却超时 | 若终端配置了代理，可用 `curl --noproxy 127.0.0.1 http://127.0.0.1:8088/openapi.json` 验证直连 |
 | 任务在 `transcribing` / `summarizing` 停留 | 若刚出现 `task_retry_scheduled`，任务正等待 1、2、4 秒退避，稍后重试或刷新；等待期间手动重试返回 `409 TASK_NOT_FAILED`。查看后续是否出现 `task_retry_exhausted` 与 `task_failed` |
 | 任务停在 `failed`，`error.code` 是 `LLM_NOT_CONFIGURED` | 自动重试 3 次后仍失败。填写 `.env` 中 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 后重启服务，再对失败任务调用 `POST /v1/tasks/{task_id}/retry` |
 | 任务失败 `ASR_MOCK_FAILED` | 默认 Mock 后端约 20% 的随机失败；自动重试 3 次后仍失败的概率约 0.16%，此时再调用重试接口。日志中 `asr_finished` 后不会出现 `llm_request_started` |

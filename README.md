@@ -16,7 +16,7 @@ docker compose up -d --build --wait
 
 默认用 **Mock 转写**，每次尝试等待 5～15 秒，有 20% 的概率模拟失败。摘要调用真实模型，未配置密钥时会在摘要阶段返回 `LLM_NOT_CONFIGURED`。要识别自己的录音，请先[配置阿里云百炼或 Whisper](./docs/setup.md#models)。
 
-- **试用接口**　打开 [Swagger UI](http://127.0.0.1:8000/docs)，或用 VS Code REST Client 打开 [requests.http](./requests.http)。按第 1～4 条上传、轮询、列出录音并查看结果。内置测试字节仅适用于 Mock。
+- **试用接口**　打开 [Swagger UI](http://127.0.0.1:8088/docs)，或用 VS Code REST Client 打开 [requests.http](./requests.http)。按第 1～4 条上传、轮询、列出录音并查看结果。内置测试字节仅适用于 Mock。
 - **重复上传**　同一份录音改名或同时上传多次，服务会[按内容去重](./docs/reference.md#idempotency)，复用已有录音和最新任务。
 - **实时摘要**　上传后即可[订阅 SSE](./docs/reference.md#stream)，查看模型逐步生成的内容。交互终端自动预览一句话摘要，完成后显示完整纪要。
 - **批量处理**　在录音所在电脑运行 `./asr`，拖入文件或文件夹即可。也可[直接用 Docker 运行终端](./docs/setup.md#cli)，无需安装 Python。
@@ -44,6 +44,6 @@ flowchart LR
 
 **服务重启后**，排队任务继续处理，转写中断会重新转写，摘要中断则从摘要阶段继续。数据库保留重试次数和下次执行时间。
 
-**已知限制**　仅支持单实例恢复，未提供公网演示地址。服务没有鉴权，请限制访问范围。配置错误也会重试，超时或重启可能导致模型重复计费。
+**已知限制**　仅支持单实例恢复。服务没有用户鉴权，请限制访问范围。需要让他人直接上传录音时，可启用[独立分享页](./docs/setup.md#share)。配置错误也会重试，超时或重启可能导致模型重复计费。
 
 [部署与配置](./docs/setup.md) · [接口与错误码](./docs/reference.md#api) · [架构与取舍](./docs/architecture.md) · [验收与测试](./docs/acceptance.md)
