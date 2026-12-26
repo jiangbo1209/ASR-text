@@ -16,9 +16,9 @@ COPY sql ./sql
 RUN if [ "$ASR_BACKEND" = "bailian_realtime" ] || [ "$ASR_BACKEND" = "bailian-realtime" ]; then \
       pip install --timeout 120 --no-cache-dir -e '.[bailian]'; \
     elif [ "$INSTALL_ASR" = "1" ]; then \
-      pip install --no-cache-dir -e '.[asr]'; \
+      pip install --timeout 120 --no-cache-dir -e '.[asr]'; \
     else \
-      pip install --no-cache-dir -e .; \
+      pip install --timeout 120 --no-cache-dir -e .; \
     fi \
     && useradd --create-home --uid 10001 appuser \
     && mkdir -p /data/audio /models \
